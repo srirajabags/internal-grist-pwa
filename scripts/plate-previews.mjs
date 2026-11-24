@@ -194,16 +194,27 @@ const download = async (id, dir) => {
 
 // The artworks a file gives: itself, or what an archive holds, each unpacked
 // into its own empty folder. bsdtar refuses paths that climb out of it.
+//
+// The whole archive is unpacked, never named members: a member called
+// "-12X16 dcut - LAXMI BOUTIQUE ENG.tif" was read by bsdtar as an option, and
+// one ending "[1].tif" as a pattern matching nothing (24 Nov 2026, 13 designs).
+// A file two candidates share is unpacked once per design: the second mkdir
+// failed with EEXIST.
+const unpacked = new Map();
 const artworksOf = async (id, dir) => {
-    const file = await download(id, dir);
-    if (fileKind(metaById[id].fileName) !== 'archive') return [file];
-    const { stdout } = await run('bsdtar', ['-tf', file], { maxBuffer: 1 << 24 });
-    const names = artworksIn(stdout.split('\n').filter(Boolean));
-    if (!names.length) return [];
-    const out = path.join(dir, `x${id}`);
-    await mkdir(out);
-    await run('bsdtar', ['-xf', file, '-C', out, ...names], { maxBuffer: 1 << 24 });
-    return names.map((n) => path.join(out, n));
+    const key = `${dir}:${id}`;
+    if (!unpacked.has(key)) unpacked.set(key, (async () => {
+        const file = await download(id, dir);
+        if (fileKind(metaById[id].fileName) !== 'archive') return [file];
+        const { stdout } = await run('bsdtar', ['-tf', file], { maxBuffer: 1 << 24 });
+        const names = artworksIn(stdout.split('\n').filter(Boolean));
+        if (!names.length) return [];
+        const out = path.join(dir, `x${id}`);
+        await mkdir(out);
+        await run('bsdtar', ['-xf', file, '-C', out], { maxBuffer: 1 << 24 });
+        return names.map((n) => path.join(out, n));
+    })());
+    return unpacked.get(key);
 };
 
 const draw = async (src, out) => {
@@ -242,6 +253,7 @@ const doSet = async ({ set, candidates }) => {
         return log({ set: set.key, result: 'failed', why: err.message.slice(0, 300) });
     } finally {
         await rm(dir, { recursive: true, force: true });
+        for (const k of unpacked.keys()) if (k.startsWith(`${dir}:`)) unpacked.delete(k);
     }
 };
 
