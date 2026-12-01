@@ -308,3 +308,58 @@ describe('allocateStock — a partial job keeps only ready stock its own orders 
         }
     });
 });
+
+// The model-number side of the same fault. A sheet group can hold several models;
+// printed sheets answer only their own model. Deciding which orders fit on the
+// shelf's pooled weight kept an older K9 order on the strength of M11 sheets and
+// then handed it those sheets -- and a K9 order postponed still charged its
+// minimum press run to the job, leaving a roll on a job that printed nothing.
+describe('allocateStock — a partial model-sheet job keeps only its own models\' sheets', () => {
+    const ST = 'ROLLS TO SHEETS';
+    const modelSo = (id, model, qty, day) => ({
+        id, Model: 'STITCHING', Material: 'NON-WOVEN', Print: 'MODEL NUMBER',
+        Quantity: qty, Quantity_Type: 'PIECES', Sheet_Size: '16x19',
+        Bag_Width: '16', Bag_Height: '18', Bag_GSM: '110',
+        Bag_Colour: `["${model}"]`, Roll_Material: 'NW VIRGIN', Factory_Updated_Date: day
+    });
+    const sheetRow = (itemId, colour, kg, type = 'MODEL NUMBER SHEET') => stock({
+        itemId, type, material: 'NW VIRGIN', colour, gsm: '110',
+        width: '16', height: '19', availWeight: kg
+    });
+    const roll16 = (itemId, kg) => stock({ itemId, type: 'ROLL', material: 'NW VIRGIN', colour: 'WHITE', gsm: '110', width: '16', availWeight: kg });
+    // K9 is the older order; the shelf holds plenty of M11 and nothing for K9.
+    const subs = [modelSo(1, 'K9', 500, 1), modelSo(2, 'M11', 500, 2)];
+    const plan = (inventory) => allocateStock(groupAttrs(ST, subs[0]), subs, inventory, ST, undefined, undefined, 0.1);
+    const modelOf = { M11: 'M11', K9: 'K9' };
+    const keptModels = (res) => new Set(res.fulfilled.map((so) => JSON.parse(so.Bag_Colour)[0]));
+
+    it('does not hand the older K9 order the M11 sheets', () => {
+        const res = plan([sheetRow('M11', 'M11', 60)]);
+        expect(res.fulfilled.map((s) => s.id)).not.toContain(1);
+        const kept = keptModels(res);
+        for (const p of res.picks.filter((x) => x.source === 'finished')) {
+            expect(kept.has(modelOf[p.itemId])).toBe(true);
+        }
+    });
+
+    it('still keeps the later M11 order its own sheets answer', () => {
+        const res = plan([sheetRow('M11', 'M11', 60)]);
+        expect(res.fulfilled.map((s) => s.id)).toEqual([2]);
+        expect(took(res, 'M11')).toBeCloseTo(effectiveQty(ST, subs[1], 0.1), 6);
+    });
+
+    it('does not leave a roll on the job for the minimum run of a postponed model', () => {
+        // 10 kg of K9 is printed, so K9's open demand falls under its minimum run
+        // and the group as a whole would add a floor -- but K9 is not being run.
+        const res = plan([sheetRow('K9', 'K9', 10), sheetRow('M11', 'M11', 60), roll16('R16', 10)]);
+        expect(res.fulfilled.map((s) => s.id)).toEqual([2]);
+        expect(res.picks.filter((p) => p.source === 'roll')).toEqual([]);
+        expect(res.floorExtraKg).toBe(0);
+    });
+
+    it('keeps both when plain white blanks cover the K9 order', () => {
+        const res = plan([sheetRow('M11', 'M11', 60), sheetRow('W', 'WHITE', 30, 'SHEET')]);
+        expect(res.fulfilled.map((s) => s.id).sort()).toEqual([1, 2]);
+        expect(res.picks.filter((p) => p.itemId === 'W').every((p) => p.source === 'blank')).toBe(true);
+    });
+});

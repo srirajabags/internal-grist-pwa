@@ -1945,59 +1945,68 @@ export const allocateStock = (attrs, subOrders, inventory, batchType, outputType
     // is set up for it and it adds no floor. Every other model in the group does,
     // and they add up -- two models sharing the roll are still two setups. The
     // fewest kilos worth running, then, is the sum over the models that need one.
-    const printedByModel = new Map();
-    for (const r of finished) {
-        const m = norm(r.colour);
-        printedByModel.set(m, (printedByModel.get(m) || 0) + r.avail);
-    }
-    const demandByModel = new Map();
-    const needsRun = new Set();
-    if (isModelSheets) {
-        for (const so of subOrders) {
-            if (!isModelNumberSheet(so)) continue;
-            const m = norm(firstChoice(so.Bag_Colour));
-            demandByModel.set(m, (demandByModel.get(m) || 0) + effectiveQty(batchType, so, rate));
-        }
-        for (const [m, want] of demandByModel) {
-            if (want - (printedByModel.get(m) || 0) > 1e-9) needsRun.add(m);
-        }
-    }
-    const floorByModel = isModelSheets
-        ? modelSheetFloorKgByModel(subOrders, rate, needsRun)
-        : new Map();
-    let floorKg = 0;
-    // What the floor adds to the roll, over and above what the group already owes.
     //
-    // A plate is amortised by its own model's sheets and by nothing else. A model
-    // number sharing a job with plain white orders -- same roll, same setup -- must
-    // not have those orders counted towards its minimum: the roll has to cover the
-    // plain orders AND a full run of the model. So the floor is charged per model
-    // against that model's own open demand, and only the difference is added on
-    // top. Treating it as a floor on the group total let a job of three plain
-    // orders swallow the minimum whole and cut nothing extra at all.
-    //
-    // Open demand is what still has to go through the press: sheets already printed
-    // with the model answer their orders off the shelf and were never going to be
-    // run. The rest of the floor is surplus, and goes to the shelf for next time.
-    let floorExtraKg = 0;
-    for (const [m, kg] of floorByModel) {
-        floorKg += kg;
-        const open = Math.max((demandByModel.get(m) || 0) - (printedByModel.get(m) || 0), 0);
-        floorExtraKg += Math.max(kg - open, 0);
-    }
-    // Carried onto the group so the review can name the run rather than leaving a
-    // planner to wonder why the machine is asked for more than the orders.
-    const floorInfo = {
-        floorKg,
-        floorExtraKg,
-        // With the overage, because that is the run the machine is asked for and
-        // the figure the job card gives the operator -- the review naming 2,000
-        // where the tick list says 2,200 is two numbers for one run.
-        floorSheets: isModelSheets
-            ? Math.ceil(withOverage('ROLLS TO SHEETS', modelSheetMinimum(subOrders, needsRun), rate) - 1e-9)
-            : 0,
-        floorModels: needsRun.size
+    // Worked out for a set of orders and the ready stock matched to them, so a
+    // partial job can charge the floor for the orders it keeps and not for the
+    // ones it postpones: a model that is not being run needs no plate and no
+    // minimum, and must not leave a roll on a job that prints nothing.
+    const floorFor = (sos, fin) => {
+        const printedByModel = new Map();
+        for (const r of fin) {
+            const m = norm(r.colour);
+            printedByModel.set(m, (printedByModel.get(m) || 0) + r.avail);
+        }
+        const demandByModel = new Map();
+        const needsRun = new Set();
+        if (isModelSheets) {
+            for (const so of sos) {
+                if (!isModelNumberSheet(so)) continue;
+                const m = norm(firstChoice(so.Bag_Colour));
+                demandByModel.set(m, (demandByModel.get(m) || 0) + effectiveQty(batchType, so, rate));
+            }
+            for (const [m, want] of demandByModel) {
+                if (want - (printedByModel.get(m) || 0) > 1e-9) needsRun.add(m);
+            }
+        }
+        const floorByModel = isModelSheets
+            ? modelSheetFloorKgByModel(sos, rate, needsRun)
+            : new Map();
+        let floorKg = 0;
+        // What the floor adds to the roll, over and above what the group already owes.
+        //
+        // A plate is amortised by its own model's sheets and by nothing else. A model
+        // number sharing a job with plain white orders -- same roll, same setup -- must
+        // not have those orders counted towards its minimum: the roll has to cover the
+        // plain orders AND a full run of the model. So the floor is charged per model
+        // against that model's own open demand, and only the difference is added on
+        // top. Treating it as a floor on the group total let a job of three plain
+        // orders swallow the minimum whole and cut nothing extra at all.
+        //
+        // Open demand is what still has to go through the press: sheets already printed
+        // with the model answer their orders off the shelf and were never going to be
+        // run. The rest of the floor is surplus, and goes to the shelf for next time.
+        let floorExtraKg = 0;
+        for (const [m, kg] of floorByModel) {
+            floorKg += kg;
+            const open = Math.max((demandByModel.get(m) || 0) - (printedByModel.get(m) || 0), 0);
+            floorExtraKg += Math.max(kg - open, 0);
+        }
+        // Carried onto the group so the review can name the run rather than leaving a
+        // planner to wonder why the machine is asked for more than the orders.
+        return {
+            floorKg,
+            floorExtraKg,
+            // With the overage, because that is the run the machine is asked for and
+            // the figure the job card gives the operator -- the review naming 2,000
+            // where the tick list says 2,200 is two numbers for one run.
+            floorSheets: isModelSheets
+                ? Math.ceil(withOverage('ROLLS TO SHEETS', modelSheetMinimum(sos, needsRun), rate) - 1e-9)
+                : 0,
+            floorModels: needsRun.size
+        };
     };
+    const floorInfo = floorFor(subOrders, finished);
+    const { floorExtraKg } = floorInfo;
 
     // Roll weight is asked for with the core allowance on top; the requirement
     // itself is untouched. A job still owes what it owed -- it is just given
@@ -2005,7 +2014,7 @@ export const allocateStock = (attrs, subOrders, inventory, batchType, outputType
     const rollNeed = (kg) => withCoreAllowance(kg);
     // Once a roll is going on the machine for a model number, it runs the model's
     // full minimum on top of whatever else the group asked the roll for.
-    const rollTarget = (kg) => rollNeed(kg + floorExtraKg);
+    const rollTarget = (kg, extra = floorExtraKg) => rollNeed(kg + extra);
     // How many rolls make one pass of the machine, for a group that is worth
     // filling it for. Zero everywhere else, which turns the top-up off.
     // Two conditions, both required: the job makes something worth running the
@@ -2029,7 +2038,7 @@ export const allocateStock = (attrs, subOrders, inventory, batchType, outputType
         // The stock lists are arguments so a partial run can pass lists cut down to
         // the orders it keeps: sheets printed for a postponed model are no use to
         // the models that stay (see splitByStock).
-        const ladder = (budget, fin = finished, alts = alternates) => {
+        const ladder = (budget, fin = finished, alts = alternates, extra = floorExtraKg) => {
             const finTotal = fin.reduce((t, r) => t + r.avail, 0);
             const fromFinished = takeFrom(fin, Math.min(budget, finTotal), 'finished');
             let shortfall = budget - fromFinished.covered;
@@ -2056,8 +2065,8 @@ export const allocateStock = (attrs, subOrders, inventory, batchType, outputType
             // answered out of blanks is still going through the press, and the
             // roll is cut for its run even though the orders themselves owe the
             // machine nothing.
-            const fromRolls = shortfall > 0 || floorExtraKg > 0
-                ? takeRolls(rolls, rollTarget(Math.max(shortfall, 0)), 'roll')
+            const fromRolls = shortfall > 0 || extra > 0
+                ? takeRolls(rolls, rollTarget(Math.max(shortfall, 0), extra), 'roll')
                 : { picks: [], covered: 0 };
             const rollCover = Math.min(fromRolls.covered, Math.max(shortfall, 0));
             return {
@@ -2080,27 +2089,42 @@ export const allocateStock = (attrs, subOrders, inventory, batchType, outputType
                 ...floorInfo
             };
         }
-        let { fulfilled, postponed } = splitByCapacity(batchType, subOrders, full.covered);
-        // The shelf is drawn only for the orders that stay. full.covered counted
-        // sheets of every model in the group; a model that is postponed takes its
-        // printed sheets with it, so the orders that stay are re-checked against
-        // what is left for them and the newest let go until the stock really
-        // covers the rest.
+        // Which orders stay, oldest first: each is kept only if the shelf and the
+        // roll still cover everything kept so far once it is added. full.covered
+        // counted sheets of every model in the group, and K9 sheets are no use to
+        // an M11 order -- splitting on that figure kept an order the shelf could
+        // not answer and handed it another model's sheets. The stock is re-matched
+        // to each trial set, so a postponed model takes its printed sheets with it
+        // and a later order its own sheets do cover is still kept.
         const qtyOf = (sos) => sos.reduce((s, so) => s + effectiveQty(batchType, so), 0);
-        const keptLadder = (sos) => ladder(qtyOf(sos),
-            finishedBySize(stockLists.finished, sos, batchType, READY_KEY.FINISHED),
-            finishedBySize(stockLists.alternates, sos, batchType, READY_KEY.BLANK));
-        let kept = fulfilled.length > 0 ? keptLadder(fulfilled) : null;
-        while (fulfilled.length > 0 && kept.covered < qtyOf(fulfilled) - 1e-6) {
-            postponed = [fulfilled[fulfilled.length - 1], ...postponed];
-            fulfilled = fulfilled.slice(0, -1);
-            kept = fulfilled.length > 0 ? keptLadder(fulfilled) : null;
+        const keptLadder = (sos) => {
+            const fin = finishedBySize(stockLists.finished, sos, batchType, READY_KEY.FINISHED);
+            const floor = floorFor(sos, fin);
+            const res = ladder(qtyOf(sos), fin,
+                finishedBySize(stockLists.alternates, sos, batchType, READY_KEY.BLANK), floor.floorExtraKg);
+            return { ...res, floor };
+        };
+        const byAge = [...subOrders].sort(
+            (a, b) => num(a.Factory_Updated_Date) - num(b.Factory_Updated_Date) || a.id - b.id
+        );
+        let fulfilled = [];
+        const postponed = [];
+        let kept = null;
+        for (const so of byAge) {
+            const trial = [...fulfilled, so];
+            const res = keptLadder(trial);
+            if (res.covered >= qtyOf(trial) - 1e-6) {
+                fulfilled = trial;
+                kept = res;
+            } else {
+                postponed.push(so);
+            }
         }
         if (fulfilled.length === 0) {
             return { priority: 5, picks: [], fulfilledQty: 0, fulfilled: [], postponed: subOrders };
         }
         const fulfilledQty = qtyOf(fulfilled);
-        return { priority: 4, picks: kept.picks, fulfilledQty, fulfilled, postponed, ...floorInfo };
+        return { priority: 4, picks: kept.picks, fulfilledQty, fulfilled, postponed, ...kept.floor };
     }
 
     // Priority 1 — finished/semi stock covers the whole requirement.
