@@ -4,6 +4,7 @@ import Button from './Button';
 import { ItemVisual } from './itemVisuals';
 import { typeName } from '../domain/inventory/itemForms';
 import { attrText, countUnitFor, primaryUnitFor } from '../domain/inventory/txnDisplay';
+import { ROLL_ACTIVITY_SQL, summariseRollActivity, reduceCheck, whenText } from '../domain/inventory/rollGuard';
 
 const DOC_ID = '8vRFY3UUf4spJroktByH4u';
 const TXN_TABLE = 'Inventory_Transactions';
@@ -66,6 +67,35 @@ const StockAdjustModal = ({ row, mode: initialMode, available, availableCount = 
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [row.item_ref, isRoll]);
 
+    // What has already happened to this roll, read fresh: the acknowledged
+    // balance, the entries still waiting for the incharge, and the production jobs
+    // that took it. Stock only moves once an entry is acknowledged, so without
+    // this a roll reduced an hour ago still looks full and gets reduced again.
+    // null while loading; { failed: true } if it could not be read.
+    const [activity, setActivity] = useState(null);
+    // A roll a production job already took is reduced by hand only for a
+    // separate use, and the operator says so.
+    const [separateUse, setSeparateUse] = useState(false);
+    const loadActivity = async () => {
+        const headers = await getHeaders();
+        const res = await fetch(getUrl(`/api/docs/${DOC_ID}/sql`), {
+            method: 'POST',
+            headers: { ...headers, 'Content-Type': 'application/json' },
+            body: JSON.stringify({ sql: ROLL_ACTIVITY_SQL, args: [num(row.item_ref), row.location] })
+        });
+        if (!res.ok) throw new Error(`Could not read this roll's entries (${res.status})`);
+        return summariseRollActivity(((await res.json()).records || []).map((r) => r.fields));
+    };
+    useEffect(() => {
+        if (!isRoll || !num(row.item_ref)) return;
+        loadActivity().then(setActivity).catch(() => setActivity({ failed: true }));
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [row.item_ref, row.location, isRoll]);
+    const rollChecked = isRoll && num(row.item_ref) > 0;
+    const activityReady = !rollChecked || activity != null;
+    const pending = activity?.pending || [];
+    const jobIssues = activity?.jobIssues || [];
+
     const recount = mode === 'RECOUNT';
     const byCount = unit === 'count';
     const entered = num(qty);
@@ -82,7 +112,15 @@ const StockAdjustModal = ({ row, mode: initialMode, available, availableCount = 
     // Booking a roll above its opening weight is refused; there is no such fabric.
     const headroom = openingKg == null ? null : Math.max(openingKg - num(available), 0);
     const overOpening = isRoll && isAdd && openingKg != null && after > openingKg + 1e-6;
-    const valid = weight > 0 && (!recount || entered >= 0) && !saving && !overOpening;
+    // A roll cannot be reduced past what is left on it once the entries already
+    // waiting for acknowledgement go through.
+    const ackedKg = activity && !activity.failed ? activity.ackedKg : num(available);
+    const rollCheck = rollChecked && !isAdd ? reduceCheck({ ackedKg, pending, weight }) : null;
+    const overRoll = !!rollCheck?.over;
+    const needsSeparateUse = rollChecked && !isAdd && jobIssues.length > 0;
+    const valid = weight > 0 && (!recount || entered >= 0) && !saving && !overOpening
+        && activityReady && !overRoll && (!needsSeparateUse || separateUse);
+    const shownAfter = rollCheck ? rollCheck.left : after;
 
     const submit = async () => {
         if (overOpening) {
@@ -93,6 +131,17 @@ const StockAdjustModal = ({ row, mode: initialMode, available, availableCount = 
         setSaving(true);
         setError(null);
         try {
+            // Checked again against Grist as it is now, not as it was when this
+            // screen opened: someone else may have booked the roll meanwhile.
+            if (rollChecked && !isAdd) {
+                const fresh = await loadActivity();
+                const again = reduceCheck({ ackedKg: fresh.ackedKg, pending: fresh.pending, weight });
+                if (again.over) {
+                    setActivity(fresh);
+                    throw new Error(`Only ${fmtKg(again.maxKg)} kg is left on this roll, counting entries still waiting `
+                        + 'for acknowledgement. Nothing was saved.');
+                }
+            }
             const headers = await getHeaders();
             const res = await fetch(getUrl(`/api/docs/${DOC_ID}/tables/${TXN_TABLE}/records`), {
                 method: 'POST',
@@ -247,10 +296,59 @@ const StockAdjustModal = ({ row, mode: initialMode, available, availableCount = 
 
                     {!recount && weight > 0 && (
                         <p className="text-xs text-slate-500">
-                            Stock after this: <span className={`font-semibold ${after < 0 ? 'text-red-600' : 'text-slate-800'}`}>
-                                {byCount ? `${Math.round(after)} ${countUnit}` : `${fmtKg(after)} kg`}
+                            Stock after this{rollCheck && pending.length > 0 ? ' and the entries waiting' : ''}: <span className={`font-semibold ${shownAfter < -0.001 ? 'text-red-600' : 'text-slate-800'}`}>
+                                {byCount ? `${Math.round(shownAfter)} ${countUnit}` : `${fmtKg(shownAfter)} kg`}
                             </span>
-                            {after < 0 && <span className="text-red-600"> — more than is on hand</span>}
+                            {shownAfter < -0.001 && <span className="text-red-600"> — more than is on hand</span>}
+                        </p>
+                    )}
+
+                    {rollChecked && pending.length > 0 && (
+                        <div className="text-[11px] text-amber-900 bg-amber-50 border border-amber-200 rounded-lg px-2.5 py-2">
+                            <p className="font-semibold flex items-center gap-1.5"><Clock size={12} className="shrink-0" />
+                                Already booked, waiting for acknowledgement:</p>
+                            <ul className="mt-1 space-y-0.5">
+                                {pending.slice(-4).map((p) => (
+                                    <li key={p.id}>
+                                        {p.who || 'Someone'} · {num(p.wkg) < 0 ? 'reduced' : 'added'} {fmtKg(Math.abs(num(p.wkg)))} kg
+                                        {whenText(p.ts) ? ` · ${whenText(p.ts)}` : ''}
+                                        {num(p.jobId) > 0 ? ` · ${p.jobName || `job #${num(p.jobId)}`}` : ''}
+                                    </li>
+                                ))}
+                            </ul>
+                            {pending.length > 4 && <p className="mt-0.5">and {pending.length - 4} more.</p>}
+                        </div>
+                    )}
+
+                    {overRoll && (
+                        <p className="text-xs text-red-700 bg-red-50 border border-red-200 rounded-lg px-2.5 py-2 flex items-start gap-1.5">
+                            <AlertCircle size={14} className="mt-px shrink-0" />
+                            <span>
+                                Only <span className="font-semibold">{fmtKg(rollCheck.maxKg)} kg</span> is left on this roll
+                                {pending.length > 0 ? ' once the entries above are acknowledged' : ''}. A roll cannot go
+                                below zero — if it was already reduced, do not book it again.
+                            </span>
+                        </p>
+                    )}
+
+                    {needsSeparateUse && !overRoll && (
+                        <div className="text-xs text-indigo-900 bg-indigo-50 border border-indigo-200 rounded-lg px-2.5 py-2 space-y-1.5">
+                            <p>
+                                This roll was issued to {jobIssues.slice(-3).map((j) => `${j.jobName || `job #${num(j.jobId)}`}`
+                                    + `${whenText(j.ts) ? ` on ${whenText(j.ts)}` : ''} (${fmtKg(Math.abs(num(j.wkg)))} kg)`).join(', ')}.
+                                The job already booked it out — reduce it again only for a separate use.
+                            </p>
+                            <label className="flex items-center gap-2 font-semibold">
+                                <input type="checkbox" checked={separateUse} onChange={(e) => setSeparateUse(e.target.checked)}
+                                    className="w-4 h-4 accent-indigo-600" />
+                                This is a separate use, not the job's
+                            </label>
+                        </div>
+                    )}
+
+                    {rollChecked && activity?.failed && (
+                        <p className="text-[11px] text-slate-500">
+                            Could not read this roll's earlier entries; checked against the stock shown instead.
                         </p>
                     )}
 

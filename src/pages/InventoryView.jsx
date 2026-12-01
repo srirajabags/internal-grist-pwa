@@ -2,7 +2,7 @@ import React, { useState, useEffect, useRef } from 'react';
 import {
     ArrowLeft, Warehouse, AlertCircle, Loader2, RefreshCw, Search, X, Package,
     LayoutGrid, List, ChevronDown, ShieldAlert, Plus, Minus, ScanLine, PackagePlus, QrCode, Download,
-    CalendarRange, ScrollText, Copy, Check
+    CalendarRange, ScrollText, Copy, Check, AlertTriangle
 } from 'lucide-react';
 import Card from '../components/Card';
 import InventoryTxnModal from '../components/InventoryTxnModal';
@@ -21,6 +21,7 @@ import { colourToCss, itemForm, typeName, FORM_LABEL } from '../domain/inventory
 import { SHEET_FORMS, PIECES_PER_BUNDLE, pieceKg, countToKg, primaryUnitFor } from '../domain/inventory/txnDisplay';
 import { downloadCsv } from '../utils/csvFile';
 import { fetchIsDocOwner } from '../grist/docAccess';
+import { rollsBelowZero, ROLL_EPS } from '../domain/inventory/rollGuard';
 
 const DOC_ID = '8vRFY3UUf4spJroktByH4u';
 
@@ -545,8 +546,16 @@ const InventoryTable = ({ rows, tab, colFilters, options, onColToggle, onColClea
     );
 };
 
+// /inventory?below=1 -- where the daily below-zero alert lands: the Rolls tab,
+// showing only the rolls under zero.
+const openedOnBelowZero = () => {
+    try { return new URLSearchParams(window.location.search).get('below') === '1'; } catch { return false; }
+};
+
 const InventoryView = ({ onBack, getHeaders, getUrl, user }) => {
-    const [tab, setTab] = useState('code');
+    const [tab, setTab] = useState(() => (openedOnBelowZero() ? 'id' : 'code'));
+    // Rolls tab only: show just the rolls whose balance is under zero.
+    const [belowOnly, setBelowOnly] = useState(openedOnBelowZero);
     const [rows, setRows] = useState([]);
     const [loading, setLoading] = useState(true);
     const [error, setError] = useState(null);
@@ -953,8 +962,10 @@ const InventoryView = ({ onBack, getHeaders, getUrl, user }) => {
     // optionally, one column (so that column's own dropdown can still offer all of
     // its values consistent with the *other* filters).
     const stockOnly = view === 'list' && inStockOnly;
+    const belowFilter = tab === 'id' && belowOnly;
     const passes = (r, exceptKey) => matchForm(r) && matchTerm(r)
         && (!stockOnly || rowQty(r).kg > 0)
+        && (!belowFilter || num(r.avail) < -ROLL_EPS)
         && activeColFilters.every(([k, vals]) => k === exceptKey || vals.includes(colValue(r, k)));
 
     const filtered = rows
@@ -986,6 +997,10 @@ const InventoryView = ({ onBack, getHeaders, getUrl, user }) => {
     const clearColFilter = (key) => setColFilters((f) => ({ ...f, [key]: [] }));
 
     const totalAvailable = filtered.reduce((sum, r) => sum + rowQty(r).kg, 0);
+    // Rolls booked out more than they held. The totals count them as 0, so they
+    // are called out here rather than left to make two totals disagree.
+    const belowZero = tab === 'id' ? rollsBelowZero(rows) : [];
+    const belowZeroKg = belowZero.reduce((s, r) => s + num(r.avail), 0);
     // Piece totals shown next to the kg total, one per unit (sheets, bundles).
     // A unit is marked derived when any contributing line's count came from kg.
     const countTotals = filtered.reduce((acc, r) => {
@@ -1188,6 +1203,30 @@ const InventoryView = ({ onBack, getHeaders, getUrl, user }) => {
                             )))}
                             <button onClick={() => { setColFilters({}); setInStockOnly(false); }} className="text-[11px] text-slate-500 hover:text-slate-700 underline px-1">
                                 Clear all
+                            </button>
+                        </div>
+                    )}
+
+                    {!loading && (belowZero.length > 0 || belowOnly) && tab === 'id' && (
+                        <div className="mb-3 px-3 py-2.5 rounded-xl border border-red-200 bg-red-50 text-red-800 flex flex-wrap items-center gap-x-3 gap-y-1.5">
+                            <AlertTriangle size={16} className="shrink-0" />
+                            <p className="text-sm flex-1 min-w-[12rem]">
+                                {belowZero.length === 0
+                                    ? 'No rolls are below zero now.'
+                                    : (
+                                        <>
+                                            <span className="font-semibold">{belowZero.length} roll{belowZero.length !== 1 ? 's are' : ' is'} below zero</span>
+                                            {' '}({fmtKg(belowZeroKg)} kg) — booked out more than {belowZero.length !== 1 ? 'they' : 'it'} held,
+                                            usually the same reduce entered twice. The total counts {belowZero.length !== 1 ? 'them' : 'it'} as 0.
+                                        </>
+                                    )}
+                            </p>
+                            <button
+                                type="button"
+                                onClick={() => setBelowOnly((v) => !v)}
+                                className="text-xs font-semibold px-2.5 py-1 rounded-full bg-white border border-red-200 hover:bg-red-100"
+                            >
+                                {belowOnly ? 'Show all rolls' : 'Show them'}
                             </button>
                         </div>
                     )}

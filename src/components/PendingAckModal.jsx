@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useMemo } from 'react';
-import { X, Loader2, AlertCircle, ArrowDownLeft, ArrowUpRight, Sparkles, Check, ShieldCheck, Factory, Trash2, UserCheck } from 'lucide-react';
+import { X, Loader2, AlertCircle, AlertTriangle, ArrowDownLeft, ArrowUpRight, Sparkles, Check, ShieldCheck, Factory, Trash2, UserCheck } from 'lucide-react';
 import { ItemVisual } from './itemVisuals';
 import HoldToAct, { DESTRUCTIVE_HOLD_MS } from './HoldToAct';
 import ChipRow from './FilterChips';
@@ -7,6 +7,7 @@ import { passes, toggleIn, optionsOf } from '../utils/chipFilters';
 import { typeName } from '../domain/inventory/itemForms';
 import { num, dayKey, changeText, isOutward, toneFor, attrText, countUnitFor } from '../domain/inventory/txnDisplay';
 import { canAcknowledge } from '../domain/inventory/ackPermission';
+import { pendingRollShortfalls } from '../domain/inventory/rollGuard';
 
 const DOC_ID = '8vRFY3UUf4spJroktByH4u';
 const TXN_TABLE = 'Inventory_Transactions';
@@ -46,7 +47,12 @@ const PendingAckModal = ({ onClose, onAcknowledged, getHeaders, getUrl, teamId, 
                        ic.Colour AS col, ic.GSM AS gsm,
                        ic.Width_Inches_ AS w, ic.Height_Inches_ AS h,
                        t.Production_Job AS jobId, j.Job_ID AS jobName,
-                       bt.jtype AS jobType, tm.Name AS who, t.Created_by AS creatorId
+                       bt.jtype AS jobType, tm.Name AS who, t.Created_by AS creatorId,
+                       t.Item_ID AS itemRef,
+                       (SELECT SUM(sa.Available_Weight_Kg_)
+                        FROM Inventory_Transactions_summary_Incharge_Ack_Item_Code_Item_ID_Location sa
+                        WHERE sa.Item_ID = t.Item_ID AND sa.Location = t.Location
+                          AND sa.Incharge_Ack = 1) AS ackedKg
                 FROM ${TXN_TABLE} t
                 LEFT JOIN Inventory_Items it ON it.id = t.Item_ID
                 LEFT JOIN Inventory_Item_Codes ic ON ic.id = t.Item_Code
@@ -130,6 +136,10 @@ const PendingAckModal = ({ onClose, onAcknowledged, getHeaders, getUrl, teamId, 
     };
 
     const open = txns.filter((t) => !doneIds.includes(t.id) && !rejectedIds.includes(t.id));
+    // Roll entries that would take the roll below zero once acknowledged -- most
+    // often the same reduce booked twice. Rejected ones no longer count.
+    const shortfalls = useMemo(() => pendingRollShortfalls(txns, rejectedIds), [txns, rejectedIds]);
+    const flagged = open.filter((t) => shortfalls.has(t.id)).length;
     const remaining = open.length;
     const awaitingOthers = open.filter((t) => !canAcknowledge(t.creatorId, teamId, ownerExempt, t.type, t.jobId)).length;
 
@@ -167,6 +177,11 @@ const PendingAckModal = ({ onClose, onAcknowledged, getHeaders, getUrl, teamId, 
                                     : `${remaining} transaction${remaining !== 1 ? 's' : ''} not counted in stock yet`}
                             {!loading && awaitingOthers > 0 && ` · ${awaitingOthers} booked by you need someone else`}
                         </p>
+                        {!loading && flagged > 0 && (
+                            <p className="text-xs font-semibold text-red-700 mt-0.5 flex items-center gap-1">
+                                <AlertTriangle size={12} /> {flagged} would take a roll below zero — check before acknowledging
+                            </p>
+                        )}
                     </div>
                     <button onClick={onClose} className="text-slate-400 hover:text-slate-700 p-1 shrink-0"><X size={20} /></button>
                 </div>
@@ -226,6 +241,8 @@ const PendingAckModal = ({ onClose, onAcknowledged, getHeaders, getUrl, teamId, 
                                 const done = doneIds.includes(t.id);
                                 const rejected = rejectedIds.includes(t.id);
                                 const mayAck = canAcknowledge(t.creatorId, teamId, ownerExempt, t.type, t.jobId);
+                                const shortKg = shortfalls.get(t.id);
+                                const short = shortKg != null && !done && !rejected;
                                 // Against the filtered list: reading the day off the
                                 // unfiltered queue printed headings for days that
                                 // had nothing under them once a filter was on.
@@ -239,7 +256,7 @@ const PendingAckModal = ({ onClose, onAcknowledged, getHeaders, getUrl, teamId, 
                                             ? 'border-emerald-200 bg-emerald-50/40'
                                             : rejected
                                                 ? 'border-slate-200 bg-slate-50 opacity-60'
-                                                : 'border-amber-200'}`}>
+                                                : short ? 'border-red-300 ring-1 ring-red-200' : 'border-amber-200'}`}>
                                             <div className="flex items-start gap-3">
                                                 <div className="w-10 shrink-0"><ItemVisual colour={t.col} type={t.itype} name={t.name} size="sm" /></div>
                                                 <div className="min-w-0 flex-1">
@@ -267,6 +284,15 @@ const PendingAckModal = ({ onClose, onAcknowledged, getHeaders, getUrl, teamId, 
                                                     </p>
                                                 </div>
                                             </div>
+                                            {short && (
+                                                <p className="mt-2 text-xs text-red-700 bg-red-50 border border-red-200 rounded-lg px-2.5 py-1.5 flex items-start gap-1.5">
+                                                    <AlertTriangle size={13} className="mt-px shrink-0" />
+                                                    <span>
+                                                        Acknowledging this leaves the roll at <span className="font-semibold">{shortKg.toFixed(2)} kg</span>.
+                                                        It looks booked twice or already used up — check with whoever entered it, and reject it if it is a repeat.
+                                                    </span>
+                                                </p>
+                                            )}
                                             <div className="flex flex-wrap justify-end items-center gap-2 mt-2">
                                                 {done && (
                                                     <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-semibold text-emerald-700 bg-emerald-50 ring-1 ring-emerald-200">
