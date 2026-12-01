@@ -238,3 +238,73 @@ describe('allocateStock — a D-cut batch draws ready bags by bag size, not roll
         expect(took(res, 'DC-IVORY-16x20')).toBe(0);
     });
 });
+
+// Batch 139 (30 Nov 2026). The white 80 GSM 42" group held 12x18, 16x20, 14x18 and
+// 16x18 orders, with 15.4 kg of roll and ready bags of the last three sizes. The
+// shelf was counted as one heap, so the 12x18 order "fitted"; the 14x18 and 16x18
+// orders were postponed, and their bags were then handed to the 12x18 order --
+// job 139-1269, which reached the floor 18 kg short of roll. The other two jobs
+// in the batch with the same fault (1266, 1270) had no roll at all.
+describe('allocateStock — a partial job keeps only ready stock its own orders can use', () => {
+    const DC = 'ROLLS TO DCUT';
+    const bagOrder = (id, model, w, h, kg, day) => ({
+        id, Model: model, Material: 'NON-WOVEN', Print: 'SINGLE COLOUR',
+        Quantity: kg, Quantity_Type: 'WEIGHT (KG)', Factory_Updated_Date: day,
+        Bag_Width: String(w), Bag_Height: String(h), Bag_GSM: '80',
+        Bag_Colour: '["WHITE"]', Roll_Material: 'NW REGULAR'
+    });
+    const bags = (itemId, type, w, h, kg) =>
+        stock({ itemId, type, colour: 'WHITE', gsm: '80', width: String(w), height: String(h), availWeight: kg });
+    const roll = (itemId, kg) => stock({ itemId, type: 'ROLL', colour: 'WHITE', gsm: '80', width: '42', availWeight: kg });
+    const plan = (subs, inventory) =>
+        allocateStock(groupAttrs(DC, subs[0]), subs, inventory, DC, undefined, undefined, 0.1);
+    const sizeOfItem = { 'HB-16x20': 'HANDLE|16x20', 'DC-14x18': 'DCUT|14x18', 'DC-16x18': 'DCUT|16x18', 'DC-12x18': 'DCUT|12x18' };
+    const articleOf = (so) => `${so.Model}|${so.Bag_Width}x${so.Bag_Height}`;
+    const subs = [
+        bagOrder(13971, 'DCUT', 12, 18, 30, 1),
+        bagOrder(14041, 'HANDLE', 16, 20, 10, 2),
+        bagOrder(14043, 'DCUT', 14, 18, 10, 3),
+        bagOrder(14178, 'DCUT', 16, 18, 10, 4)
+    ];
+    const shelf = [
+        roll('SRB-22', 15.4),
+        bags('HB-16x20', 'HANDLE BAG', 16, 20, 16.14),
+        bags('DC-14x18', 'DCUT BAG', 14, 18, 12.06),
+        bags('DC-16x18', 'DCUT BAG', 16, 18, 3.1)
+    ];
+
+    it('never hands a kept order the ready bags of a postponed one', () => {
+        const res = plan(subs, shelf);
+        const kept = new Set(res.fulfilled.map(articleOf));
+        for (const p of res.picks.filter((x) => x.source === 'finished')) {
+            expect(kept.has(sizeOfItem[p.itemId])).toBe(true);
+        }
+    });
+
+    it('postpones the order the roll cannot carry, instead of counting other sizes towards it', () => {
+        const res = plan(subs, shelf);
+        // 33 kg of 12x18 with no 12x18 on the shelf and 15.4 kg of roll: it waits.
+        expect(res.postponed.map((s) => s.id)).toContain(13971);
+        expect(res.fulfilled.map((s) => s.id)).toEqual(expect.arrayContaining([14041, 14043, 14178]));
+    });
+
+    it('covers every kept order: its own ready stock first, the roll for the rest', () => {
+        const res = plan(subs, shelf);
+        let rollLeft = res.picks.filter((p) => p.source === 'roll').reduce((t, p) => t + p.whole, 0);
+        for (const so of res.fulfilled) {
+            const own = res.picks.filter((p) => p.source === 'finished' && sizeOfItem[p.itemId] === articleOf(so))
+                .reduce((t, p) => t + p.take, 0);
+            rollLeft -= Math.max(effectiveQty(DC, so) - own, 0);
+        }
+        expect(rollLeft).toBeGreaterThanOrEqual(-1e-6);
+    });
+
+    it('still keeps the old order when it is the one the roll can carry', () => {
+        const res = plan(subs, [...shelf.slice(1), roll('SRB-BIG', 40)]);
+        expect(res.fulfilled.map((s) => s.id)).toContain(13971);
+        const kept = new Set(res.fulfilled.map(articleOf));
+        for (const p of res.picks.filter((x) => x.source === 'finished')) {
+            expect(kept.has(sizeOfItem[p.itemId])).toBe(true);
+        }
+    });
+});

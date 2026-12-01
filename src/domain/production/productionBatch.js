@@ -1681,6 +1681,54 @@ const splitByCapacity = (batchType, subOrders, capacity) => {
     return { fulfilled, postponed };
 };
 
+// The same split, but with ready stock counted only against the orders of its own
+// article. A roll makes any size; a ready 14x18 bag answers a 14x18 order and
+// nothing else.
+//
+// Pooling the shelf into one capacity figure is what produced job 139-1269: a group
+// of 12x18, 16x20, 14x18 and 16x18 orders had 15.4 kg of roll and 30 kg of ready
+// bags across those sizes. The pooled 44 kg "fitted" the 12x18 and 16x20 orders,
+// the 14x18 and 16x18 ones were postponed -- and then their bags were handed to
+// the 12x18 order, which cannot use them, leaving it 18 kg short of roll.
+//
+// Each order, oldest first, takes from ready stock of its own article, then from
+// the roll for whatever that leaves. It fits only if the roll can carry the rest.
+// `finishedRows` must already be capped to the group's demand (finishedBySize).
+// A group in which no order names an article has no sizes to match on, and is
+// split as before.
+const splitByStock = (batchType, subOrders, finishedRows, rollCapacity, mode = READY_KEY.FINISHED) => {
+    const keyOf = (so) => readyKeyForSubOrder(batchType, so, mode);
+    if (!subOrders.some(keyOf)) {
+        const total = finishedRows.reduce((t, r) => t + num(r.avail), 0);
+        return splitByCapacity(batchType, subOrders, num(rollCapacity) + total);
+    }
+    const readyLeft = new Map();
+    for (const r of finishedRows) {
+        const k = readyKeyForStock(r, mode);
+        readyLeft.set(k, (readyLeft.get(k) || 0) + num(r.avail));
+    }
+    let rollLeft = num(rollCapacity);
+    const sorted = [...subOrders].sort(
+        (a, b) => num(a.Factory_Updated_Date) - num(b.Factory_Updated_Date) || a.id - b.id
+    );
+    const fulfilled = [];
+    const postponed = [];
+    for (const so of sorted) {
+        const qty = effectiveQty(batchType, so);
+        const k = keyOf(so);
+        const fromReady = k ? Math.min(readyLeft.get(k) || 0, qty) : 0;
+        const fromRoll = qty - fromReady;
+        if (fromRoll <= rollLeft + 1e-6) {
+            fulfilled.push(so);
+            if (k) readyLeft.set(k, (readyLeft.get(k) || 0) - fromReady);
+            rollLeft -= fromRoll;
+        } else {
+            postponed.push(so);
+        }
+    }
+    return { fulfilled, postponed };
+};
+
 // Add whole rolls until the job holds a number that fills the machine.
 //
 // Only for fast-moving sizes, and only from what is actually on the shelf: this
@@ -1978,8 +2026,12 @@ export const allocateStock = (attrs, subOrders, inventory, batchType, outputType
         // only for whatever neither of those covers. takeFrom only reads, so the
         // ladder can be run twice -- once to see how far the stock goes, again to
         // reserve just the part the job will actually consume.
-        const ladder = (budget) => {
-            const fromFinished = takeFrom(finished, Math.min(budget, finishedTotal), 'finished');
+        // The stock lists are arguments so a partial run can pass lists cut down to
+        // the orders it keeps: sheets printed for a postponed model are no use to
+        // the models that stay (see splitByStock).
+        const ladder = (budget, fin = finished, alts = alternates) => {
+            const finTotal = fin.reduce((t, r) => t + r.avail, 0);
+            const fromFinished = takeFrom(fin, Math.min(budget, finTotal), 'finished');
             let shortfall = budget - fromFinished.covered;
             // A plain white sheet answers a plain order outright AND is a blank a
             // model number can be printed onto, so the same row appears in both
@@ -1987,7 +2039,7 @@ export const allocateStock = (attrs, subOrders, inventory, batchType, outputType
             // may take, or one sheet is promised to two orders.
             const spent = new Map();
             for (const p of fromFinished.picks) spent.set(p.itemId, (spent.get(p.itemId) || 0) + p.take);
-            const blanksLeft = alternates
+            const blanksLeft = alts
                 .map((r) => ({ ...r, avail: r.avail - (spent.get(r.itemId) || 0) }))
                 .filter((r) => r.avail > 1e-9);
             const blanksLeftTotal = blanksLeft.reduce((t, r) => t + r.avail, 0);
@@ -2028,12 +2080,27 @@ export const allocateStock = (attrs, subOrders, inventory, batchType, outputType
                 ...floorInfo
             };
         }
-        const { fulfilled, postponed } = splitByCapacity(batchType, subOrders, full.covered);
+        let { fulfilled, postponed } = splitByCapacity(batchType, subOrders, full.covered);
+        // The shelf is drawn only for the orders that stay. full.covered counted
+        // sheets of every model in the group; a model that is postponed takes its
+        // printed sheets with it, so the orders that stay are re-checked against
+        // what is left for them and the newest let go until the stock really
+        // covers the rest.
+        const qtyOf = (sos) => sos.reduce((s, so) => s + effectiveQty(batchType, so), 0);
+        const keptLadder = (sos) => ladder(qtyOf(sos),
+            finishedBySize(stockLists.finished, sos, batchType, READY_KEY.FINISHED),
+            finishedBySize(stockLists.alternates, sos, batchType, READY_KEY.BLANK));
+        let kept = fulfilled.length > 0 ? keptLadder(fulfilled) : null;
+        while (fulfilled.length > 0 && kept.covered < qtyOf(fulfilled) - 1e-6) {
+            postponed = [fulfilled[fulfilled.length - 1], ...postponed];
+            fulfilled = fulfilled.slice(0, -1);
+            kept = fulfilled.length > 0 ? keptLadder(fulfilled) : null;
+        }
         if (fulfilled.length === 0) {
             return { priority: 5, picks: [], fulfilledQty: 0, fulfilled: [], postponed: subOrders };
         }
-        const fulfilledQty = fulfilled.reduce((s, so) => s + effectiveQty(batchType, so), 0);
-        return { priority: 4, picks: ladder(fulfilledQty).picks, fulfilledQty, fulfilled, postponed, ...floorInfo };
+        const fulfilledQty = qtyOf(fulfilled);
+        return { priority: 4, picks: kept.picks, fulfilledQty, fulfilled, postponed, ...floorInfo };
     }
 
     // Priority 1 — finished/semi stock covers the whole requirement.
@@ -2069,16 +2136,24 @@ export const allocateStock = (attrs, subOrders, inventory, batchType, outputType
     // Priority 4 — partial: take everything available, postpone what does not fit.
     const capacity = rollsTotal + finishedTotal;
     if (capacity > 0) {
-        const { fulfilled, postponed } = splitByCapacity(batchType, subOrders, capacity);
+        // Ready stock counts only for orders of its own article -- see splitByStock.
+        const { fulfilled, postponed } = splitByStock(batchType, subOrders, finished, rollsTotal);
         if (fulfilled.length > 0) {
             const fulfilledQty = fulfilled.reduce((s, so) => s + effectiveQty(batchType, so), 0);
             // Reserve what the sub-orders that fit will consume, not the whole
             // shelf: taking the full capacity deducted stock that later groups in
             // the same run then could not see, and left the review claiming a job
             // had drawn several times the weight it was actually planned for.
-            const fromRolls = takeRolls(rolls, rollNeed(fulfilledQty), 'roll');
-            const rollCover = Math.min(fromRolls.covered, fulfilledQty);
-            const fromFinished = takeFrom(finished, fulfilledQty - rollCover, 'finished');
+            //
+            // Ready stock is drawn only for the orders that stay, re-matched to
+            // them: `finished` was matched to the whole group, so it still holds
+            // the bags of orders just postponed, and job 139-1269 was given 14x18
+            // and 16x18 bags against a 12x18 order. Own-article stock goes first,
+            // as splitByStock assumed when it said the order fits; the roll
+            // carries the rest.
+            const kept = finishedBySize(stockLists.finished, fulfilled, batchType, READY_KEY.FINISHED);
+            const fromFinished = takeFrom(kept, fulfilledQty, 'finished');
+            const fromRolls = takeRolls(rolls, rollNeed(Math.max(fulfilledQty - fromFinished.covered, 0)), 'roll');
             return {
                 priority: 4,
                 picks: [...fill(fromRolls.picks), ...fromFinished.picks],
