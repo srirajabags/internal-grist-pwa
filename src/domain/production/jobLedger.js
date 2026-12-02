@@ -145,21 +145,37 @@ export const outputBreakdown = (job, plan = null) => {
         const loc = dir < 0 ? PRINTING_AREA : (line.loc || 'UNKNOWN');
         row.byLocation[loc] = round((row.byLocation[loc] || 0) + kg * dir);
     }
-    // What the plan asked of each size, keyed the same way.
+    // What the plan asked of each size, keyed the same way -- and by article
+    // type as well, because a DCUT job cuts D-cut and handle bags of the SAME size
+    // from one roll. Keyed on size alone, job 139-1279's 22 kg of 14x16 handle and
+    // 5.5 kg of 14x16 D-cut were added into one 27.5 kg target, and each of the
+    // two sizes was then measured against both orders: 8.5 kg of D-cut against
+    // 5.5 asked read as 19 kg short. The size-only total stays as a fallback for a
+    // plan line that carries no type, or a type the booked code spells otherwise.
+    const typeOf = (t) => String(t ?? '').trim().toUpperCase();
     const wanted = new Map();
-    for (const g of plan?.sizeGroups || []) {
-        const key = g.sizeTag || sizeKey(g.dims?.w, g.dims?.h);
-        if (!key) continue;
-        const prev = wanted.get(key) || { count: 0, kg: 0 };
-        wanted.set(key, {
+    const wantedByType = new Map();
+    const addTo = (map, key, g) => {
+        const prev = map.get(key) || { count: 0, kg: 0 };
+        map.set(key, {
             count: prev.count + Math.ceil(num(g.made) - 1e-9),
             kg: prev.kg + num(g.qty)
         });
+    };
+    for (const g of plan?.sizeGroups || []) {
+        const key = g.sizeTag || sizeKey(g.dims?.w, g.dims?.h);
+        if (!key) continue;
+        addTo(wanted, key, g);
+        if (typeOf(g.outputType)) addTo(wantedByType, `${typeOf(g.outputType)}|${key}`, g);
     }
+    const wantFor = (r) => {
+        const key = sizeKey(r.w, r.h);
+        return (typeOf(r.type) && wantedByType.get(`${typeOf(r.type)}|${key}`)) || wanted.get(key) || null;
+    };
 
     return [...byItem.values()]
         .map((r) => {
-            const want = wanted.get(sizeKey(r.w, r.h)) || null;
+            const want = wantFor(r);
             // Compare in whatever unit the article is actually counted in: a sheet
             // job is short by sheets, a bag job by kilos.
             const byCount = r.counted && num(want?.count) > 0;

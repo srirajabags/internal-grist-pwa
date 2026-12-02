@@ -100,6 +100,32 @@ describe('outputBreakdown — what each size was asked for against what it made'
     const plan = (groups) => ({ sizeGroups: groups });
     const group = (w, h, made, kg) => ({ dims: { w, h }, made, qty: kg, sizeTag: null });
 
+    it('measures D-cut and handle bags of one size each against their own order', () => {
+        // Job 139-1279: 22 kg of 14x16 handle and 5.5 kg of 14x16 D-cut asked,
+        // 27 and 8.5 kg made. Keyed on size alone, each was measured against 27.5.
+        const bag = (type, over) => line({ type, code: `${type} - NW REGULAR - IVORY - 80GSM (14x16)`, w: '14', h: '16', cnt: 0, ...over });
+        const job = { outputLines: [bag('DCUT BAG', { item: 'D', kg: 8.5 }), bag('HANDLE BAG', { item: 'H', kg: 27 })] };
+        const rows = outputBreakdown(job, plan([
+            { dims: { w: 14, h: 16 }, sizeTag: '14X16', outputType: 'HANDLE BAG', made: 896, qty: 22 },
+            { dims: { w: 14, h: 16 }, sizeTag: '14X16', outputType: 'DCUT BAG', made: 212, qty: 5.5 }
+        ]));
+        const byType = Object.fromEntries(rows.map((r) => [r.type, r]));
+        expect(byType['HANDLE BAG']).toMatchObject({ asked: 22, made: 27, short: 0 });
+        expect(byType['DCUT BAG']).toMatchObject({ asked: 5.5, made: 8.5, short: 0 });
+    });
+
+    it('still reports the shortfall of one type when another of the same size is over', () => {
+        const bag = (type, over) => line({ type, code: `${type} (14x16)`, w: '14', h: '16', cnt: 0, ...over });
+        const job = { outputLines: [bag('DCUT BAG', { item: 'D', kg: 2 }), bag('HANDLE BAG', { item: 'H', kg: 30 })] };
+        const rows = outputBreakdown(job, plan([
+            { dims: { w: 14, h: 16 }, outputType: 'HANDLE BAG', made: 0, qty: 22 },
+            { dims: { w: 14, h: 16 }, outputType: 'DCUT BAG', made: 0, qty: 5.5 }
+        ]));
+        const byType = Object.fromEntries(rows.map((r) => [r.type, r]));
+        expect(byType['DCUT BAG'].short).toBe(3.5);
+        expect(byType['HANDLE BAG'].short).toBe(0);
+    });
+
     it('does not charge the machine with what came off the shelf', () => {
         // The plan covers the whole requirement, ready stock included. A job that
         // filled its order exactly used to report as short by whatever it never
