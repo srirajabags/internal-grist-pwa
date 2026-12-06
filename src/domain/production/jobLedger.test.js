@@ -126,6 +126,35 @@ describe('outputBreakdown — what each size was asked for against what it made'
         expect(byType['HANDLE BAG'].short).toBe(0);
     });
 
+    it('takes the shelf draw of one article off a line another article was cut for', () => {
+        // Job 145-1334: a 3,300-sheet 16x21 line met by 100 VIRGIN sheets off the
+        // shelf and 3,200 REGULAR sheets cut. Measured apart, the shelf sheets read
+        // 3,200 short and the cut ones 100 short.
+        const sheet = (over) => line({ type: 'SHEET', w: '16', h: '21', kg: 0, ...over });
+        const job = {
+            outputLines: [
+                ...stockTrip({ item: 'V', kg: 0, cnt: 100 }).map((l) => ({ ...l, type: 'SHEET', w: '16', h: '21' })),
+                sheet({ item: 'R', cnt: 3200 })
+            ]
+        };
+        const rows = outputBreakdown(job, plan([{ dims: { w: 16, h: 21 }, sizeTag: '16X21', outputType: 'SHEET', made: 3300, qty: 76 }]));
+        expect(rows).toHaveLength(1);
+        expect(rows[0]).toMatchObject({ item: 'R', made: 3200, asked: 3200, short: 0 });
+    });
+
+    it('still reports a line short when the cut article falls below what the shelf left', () => {
+        const sheet = (over) => line({ type: 'SHEET', w: '16', h: '21', kg: 0, ...over });
+        const job = {
+            outputLines: [
+                ...stockTrip({ item: 'V', kg: 0, cnt: 100 }).map((l) => ({ ...l, type: 'SHEET', w: '16', h: '21' })),
+                sheet({ item: 'R', cnt: 3000 })
+            ]
+        };
+        const rows = outputBreakdown(job, plan([{ dims: { w: 16, h: 21 }, outputType: 'SHEET', made: 3300, qty: 76 }]));
+        expect(rows).toHaveLength(1);
+        expect(rows[0]).toMatchObject({ item: 'R', asked: 3200, short: 200 });
+    });
+
     it('does not charge the machine with what came off the shelf', () => {
         // The plan covers the whole requirement, ready stock included. A job that
         // filled its order exactly used to report as short by whatever it never

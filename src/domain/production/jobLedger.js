@@ -173,20 +173,67 @@ export const outputBreakdown = (job, plan = null) => {
         return (typeOf(r.type) && wantedByType.get(`${typeOf(r.type)}|${key}`)) || wanted.get(key) || null;
     };
 
-    return [...byItem.values()]
-        .map((r) => {
-            const want = wantFor(r);
-            // Compare in whatever unit the article is actually counted in: a sheet
-            // job is short by sheets, a bag job by kilos.
-            const byCount = r.counted && num(want?.count) > 0;
-            const made = byCount ? r.count : round(r.kg);
-            // The plan covers the whole requirement, ready stock included, but
-            // `made` is only what came off the machine. Charging the machine with
-            // the part that was answered off the shelf would report a job that
-            // filled its order exactly as short by whatever it did not have to cut.
-            const asked = want
-                ? Math.max(0, byCount ? want.count - r.drawnCount : round(want.kg - r.drawnKg))
-                : null;
+    // First, each article in its own unit against the target it answers.
+    const base = [...byItem.values()].map((r) => {
+        const want = wantFor(r);
+        // Compare in whatever unit the article is actually counted in: a sheet
+        // job is short by sheets, a bag job by kilos.
+        const byCount = r.counted && num(want?.count) > 0;
+        return {
+            r,
+            want,
+            byCount,
+            made: byCount ? r.count : round(r.kg),
+            drawn: byCount ? r.drawnCount : r.drawnKg,
+            target: want ? (byCount ? want.count : num(want.kg)) : null
+        };
+    });
+
+    // The plan covers the whole requirement, ready stock included, but `made` is
+    // only what came off the machine. Charging the machine with the part answered
+    // off the shelf would report a job that filled its order exactly as short by
+    // whatever it did not have to cut.
+    //
+    // One target can be answered by more than one article: job 145-1334 took 100
+    // ready 16x21 VIRGIN sheets off the shelf and cut 3,200 16x21 REGULAR ones for
+    // a 3,300-sheet line. Measured one article at a time, the shelf sheets read
+    // "0 / 3,200, 3,200 short" and the cut ones "3,200 / 3,300, 100 short", when
+    // the line was met exactly. So the shelf draws of every article on a target
+    // come off it together, and what is left is asked of the articles that were
+    // cut -- not of one that only came off the shelf.
+    const asked = new Map();
+    const groups = new Map();
+    for (const b of base) {
+        if (!b.want) continue;
+        if (!groups.has(b.want)) groups.set(b.want, []);
+        groups.get(b.want).push(b);
+    }
+    for (const g of groups.values()) {
+        const oneUnit = g.every((b) => b.byCount === g[0].byCount);
+        if (g.length === 1 || !oneUnit) {
+            for (const b of g) asked.set(b, Math.max(0, b.byCount ? b.target - b.drawn : round(b.target - b.drawn)));
+            continue;
+        }
+        const byCount = g[0].byCount;
+        const left = Math.max(0, g[0].target - g.reduce((t, b) => t + num(b.drawn), 0));
+        let cut = g.filter((b) => !(b.made === 0 && b.drawn > 0));
+        if (cut.length === 0) cut = [g[0]];
+        for (const b of g) asked.set(b, 0);
+        const madeTotal = cut.reduce((t, b) => t + Math.max(0, num(b.made)), 0);
+        let given = 0;
+        cut.forEach((b, i) => {
+            const last = i === cut.length - 1;
+            const share = madeTotal > 0 ? Math.max(0, num(b.made)) / madeTotal : 1 / cut.length;
+            const part = last ? left - given : (byCount ? Math.round(left * share) : round(left * share));
+            given += part;
+            asked.set(b, byCount ? part : round(part));
+        });
+    }
+
+    return base
+        .map((b) => {
+            const { r, byCount, made } = b;
+            const a = b.want ? asked.get(b) : null;
             return {
                 ...r,
                 kg: round(r.kg),
@@ -195,10 +242,10 @@ export const outputBreakdown = (job, plan = null) => {
                 // sheets, bundles and kilos all appear in the same list.
                 unit: byCount ? countUnitFor(r.type, r.code) : 'kg',
                 made,
-                asked,
+                asked: a,
                 // Only a genuine shortfall, not rounding noise on a kilo figure.
-                short: asked != null && asked - made > (byCount ? 0 : 0.005)
-                    ? round(asked - made) : 0
+                short: a != null && a - made > (byCount ? 0 : 0.005)
+                    ? round(a - made) : 0
             };
         })
         // An article the job was handed off the shelf and made none of has nothing
