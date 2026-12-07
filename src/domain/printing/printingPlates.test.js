@@ -1,7 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import {
-    STATUS, isReusable, kindOfOrder, expiry, expiresOn, isExpired, rackFor, plateFits, canDo, actionProblem, plateActionBundle, designActionBundle,
-    afterJobAction, platesForSubOrder, ordersServedBy, pickList, repeatCandidates, repeatShortlist
+    STATUS, isReusable, kindOfOrder, expiry, expiresOn, isExpired, rackFor, plateFits, canDo, actionProblem, plateActionBundle, designActionBundle, afterJobAction, platesForSubOrder, ordersServedBy, pickList, repeatCandidates, repeatShortlist, isCheckOnly, CHECKER_ACTIONS
 } from './printingPlates';
 
 describe('isReusable — which plates are kept (user, 1 Nov 2026)', () => {
@@ -322,5 +321,24 @@ describe('repeatShortlist — one plate per repeat order, matched by size (user,
         expect(out.shortlist).toEqual([]);
         expect(out.pick).toBeNull();
         expect(out.others).toHaveLength(3);
+    });
+});
+
+describe('isCheckOnly — who may only check plates', () => {
+    it('limits a plates checker, whatever else they do in the office', () => {
+        expect(isCheckOnly(['ORDER ENTRY', 'PLATES CHECKER'])).toBe(true);
+    });
+    it('leaves the incharge, the owner and everyone else as they were', () => {
+        expect(isCheckOnly(['PLATES CHECKER', 'PRINTING PLATES INCHARGE'])).toBe(false);
+        expect(isCheckOnly(['PLATES CHECKER', 'OWNER'])).toBe(false);
+        expect(isCheckOnly(['FACTORY'])).toBe(false);
+        expect(isCheckOnly()).toBe(false);
+    });
+    it('writes only what Grist lets a checker write', () => {
+        for (const action of CHECKER_ACTIONS) {
+            const bundle = plateActionBundle({ id: 5, design: 9, status: 'TO BE VERIFIED', rack: 'K', slot: 12 }, action);
+            expect(bundle.map((a) => a[1])).toEqual(['Plate_Sides', 'Printing_Plate_Movements']);
+            expect(['Status', 'Issued_To_Job', 'Verified']).toEqual(expect.arrayContaining(Object.keys(bundle[0][3])));
+        }
     });
 });

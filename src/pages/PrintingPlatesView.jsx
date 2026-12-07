@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo, useRef } from 'react';
+import React, { useState, useEffect, useMemo, useRef, createContext, useContext } from 'react';
 import {
     ArrowLeft, AlertCircle, Loader2, RefreshCw, Tag, Search, CheckCircle2, XCircle, Repeat, Grid3x3,
     AlertTriangle, X, MoreHorizontal, Image as ImageIcon, ChevronLeft, ChevronRight, Camera
@@ -8,7 +8,7 @@ import Button from '../components/Button';
 import WriteFailureModal from '../components/WriteFailureModal';
 import { newJournal } from '../grist/writeJournal';
 import {
-    STATUS, STATUS_LIST, RACKS, PLATES_INCHARGE, canDo, actionProblem, plateActionBundle, designActionBundle,
+    STATUS, STATUS_LIST, RACKS, PLATES_INCHARGE, CHECKER_ACTIONS, isCheckOnly, canDo, actionProblem, plateActionBundle, designActionBundle,
     repeatShortlist, isExpired, kindOfOrder, COMPANY_PLATE
 } from '../domain/printing/printingPlates';
 import { plateFromRow, subOrderFromRow, SIDE_COLUMNS, SIDES_FROM } from '../domain/printing/printingJobs';
@@ -31,6 +31,9 @@ const DOC_ID = '8vRFY3UUf4spJroktByH4u';
 // Who confirms a repeat order's old plate. Grist lets FACTORY set
 // Old_Plate_Available (access rule 106), so the same people answer it here.
 const REPEAT_CONFIRMERS = ['OWNER', 'FACTORY', PLATES_INCHARGE];
+
+// True for a plates checker, who may only mark found / not found and add a photo.
+const CheckOnly = createContext(false);
 
 // A plate is one side (a physical plate or stereo) with its design's facts
 // (plateSets.js); the register adds what the table shows of the design.
@@ -180,6 +183,7 @@ const PrintingPlatesView = ({ onBack, getHeaders, getUrl, userRoles = [] }) => {
     ];
 
     return (
+        <CheckOnly.Provider value={isCheckOnly(userRoles)}>
         <div className="min-h-screen bg-slate-50">
             <header className="bg-white border-b border-slate-200 sticky top-0 z-10 px-3 py-2.5">
                 <div className="max-w-6xl mx-auto flex items-center gap-2">
@@ -216,6 +220,7 @@ const PrintingPlatesView = ({ onBack, getHeaders, getUrl, userRoles = [] }) => {
                 <WriteFailureModal title={writeFailure.title} error={writeFailure.error} steps={writeFailure.steps} onClose={() => setWriteFailure(null)} />
             )}
         </div>
+        </CheckOnly.Provider>
     );
 };
 
@@ -793,7 +798,8 @@ const PlateMove = ({ set, save, onChanged }) => {
     const [rack, setRack] = useState(set.lead.rack || '');
     const [slot, setSlot] = useState(set.lead.slot ? String(set.lead.slot) : '');
     const [busy, setBusy] = useState(false);
-    if (!sides.length) return null;
+    const checkOnly = useContext(CheckOnly);
+    if (!sides.length || checkOnly) return null;
     const problem = actionProblem(sides[0], 'MOVED', { rack, slot });
     const submit = async () => {
         setBusy(true);
@@ -902,13 +908,15 @@ const PlateRow = ({ plate, set, note, save, attachments, onChanged }) => {
     const replacing = action === 'REPLACE';
     const pictures = picturesOf(plate);
     const problem = action && !replacing ? actionProblem(plate, action) : null;
-    const isStereo = plate.plateType === KIND.STEREO;
+    const checkOnly = useContext(CheckOnly);
+    // The stereo's size is part of the plate's record, which a checker cannot write.
+    const isStereo = plate.plateType === KIND.STEREO && !checkOnly;
     const today = todayEpoch();
     const retired = [STATUS.DAMAGED, STATUS.DISCARDED].includes(plate.status);
     const replacedBy = set.plates.find((x) => x.replaces === plate.id);
     const choices = [
-        ...MANUAL_ACTIONS.filter(([a]) => canDo(plate, a)),
-        ...(canReplace(plate, set) ? [['REPLACE', 'New plate made']] : [])
+        ...MANUAL_ACTIONS.filter(([a]) => canDo(plate, a) && (!checkOnly || CHECKER_ACTIONS.includes(a))),
+        ...(!checkOnly && canReplace(plate, set) ? [['REPLACE', 'New plate made']] : [])
     ];
 
     const submit = async () => {
@@ -1006,6 +1014,7 @@ const RackPanel = ({ register, save, runSql, attachments }) => {
     const [search, setSearch] = useState('');
     const [sizes, setSizes] = useState({});
     const [busyId, setBusyId] = useState(null);
+    const checkOnly = useContext(CheckOnly);
 
     const searching = search.trim().length >= 2;
     const onRack = useMemo(() => (searching
@@ -1105,7 +1114,7 @@ const RackPanel = ({ register, save, runSql, attachments }) => {
                                         {canTakePhoto(p) && (
                                             <PhotoButton plate={p} save={save} attachments={attachments} onChanged={register.reload} compact />
                                         )}
-                                        {p.plateType === KIND.STEREO && (
+                                        {p.plateType === KIND.STEREO && !checkOnly && (
                                             <input value={sizes[p.id] ?? p.stereoSize} onChange={(e) => setSizes((s) => ({ ...s, [p.id]: e.target.value }))}
                                                 placeholder="Size" className="w-20 border border-slate-200 rounded px-2 py-1.5 text-sm text-center" />
                                         )}

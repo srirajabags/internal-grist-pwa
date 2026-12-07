@@ -21,7 +21,8 @@ export const PAGE_ROLE_REQUIREMENTS = {
   printing: ['FACTORY PRINTING', 'PRINTING PLATES INCHARGE', ...PRINTING_OPERATOR_ROLES],
   // FACTORY answers Old_Plate_Available in Grist today, so it confirms old
   // plates for repeat orders here too.
-  plates: ['FACTORY PRINTING', 'PRINTING PLATES INCHARGE', 'FACTORY'],
+  // PLATES CHECKER marks plates found or not and photographs them, nothing more.
+  plates: ['FACTORY PRINTING', 'PRINTING PLATES INCHARGE', 'FACTORY', 'PLATES CHECKER'],
   stitching: ['FACTORY STITCHING'],
   // Reports are gated folder by folder (SUBPAGE_ROLE_REQUIREMENTS); this is the
   // union, so each folder's people reach the hub.

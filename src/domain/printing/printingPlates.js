@@ -24,6 +24,13 @@ export const MOVEMENTS_TABLE = 'Printing_Plate_Movements';
 // One row per physical plate or stereo of a design (plateSets.js).
 export const SIDES_TABLE = 'Plate_Sides';
 export const PLATES_INCHARGE = 'PRINTING PLATES INCHARGE';
+// Checks plates and nothing else: found, not found, and a photo for a plate with
+// no picture (user, 7 Dec 2026). Grist's rules allow this role no other write,
+// so the page offers it no other button.
+export const PLATES_CHECKER = 'PLATES CHECKER';
+export const CHECKER_ACTIONS = ['VERIFIED', 'NOT_FOUND'];
+export const isCheckOnly = (roles = []) =>
+    roles.includes(PLATES_CHECKER) && !roles.includes('OWNER') && !roles.includes(PLATES_INCHARGE);
 
 // A company plate prints a model design (F12, M3, ...) on plain sheets for
 // every customer's model-number order, on the multi-colour machine (user,
