@@ -363,3 +363,45 @@ describe('allocateStock — a partial model-sheet job keeps only its own models\
         expect(res.picks.filter((p) => p.itemId === 'W').every((p) => p.source === 'blank')).toBe(true);
     });
 });
+
+describe('allocateStock — short rolls still carry the core allowance', () => {
+    // Job 149-1374: seven 10x14 white D-cut orders (110 kg, 121 with the 10%), 21.25
+    // kg of ready 10x14 bags, and only three 32" rolls -- 100.3 kg. Planned on the
+    // rolls' shelf weight, the job was asked for 99.75 kg of bags from 100.3 kg of
+    // roll, when the core allowance says it needed about 104.7.
+    const DC = 'ROLLS TO DCUT';
+    const order = (id, kg, day) => ({
+        id, Model: 'DCUT', Material: 'NON-WOVEN', Print: 'SINGLE COLOUR',
+        Quantity: kg, Quantity_Type: 'WEIGHT (KG)', Factory_Updated_Date: day,
+        Bag_Width: '10', Bag_Height: '14', Bag_GSM: '80',
+        Bag_Colour: '["WHITE"]', Roll_Material: 'NW REGULAR'
+    });
+    const roll = (itemId, kg) => stock({ itemId, type: 'ROLL', colour: 'WHITE', gsm: '80', width: '32', availWeight: kg });
+    const ready = stock({ itemId: 'DC-10x14', type: 'DCUT BAG', colour: 'WHITE', gsm: '80', width: '10', height: '14', availWeight: 21.25 });
+    const subs = [
+        order(14172, 10, 1), order(14220, 20, 1), order(14258, 20, 1), order(14259, 10, 1),
+        order(14265, 30, 1), order(14280, 10, 1), order(14276, 10, 5)
+    ];
+    const rolls = [roll('SRB-48', 34.1), roll('SRB-49', 33.2), roll('SRB-50', 33)];
+    const plan = (inventory) =>
+        allocateStock(groupAttrs(DC, subs[0]), subs, inventory, DC, undefined, undefined, 0.1);
+
+    it('postpones the newest order instead of planning past the core', () => {
+        const res = plan([...rolls, ready]);
+        expect(res.priority).toBe(4);
+        expect(res.postponed.map((s) => s.id)).toEqual([14276]);
+    });
+
+    it('leaves every kept order cuttable once the core is taken off the roll', () => {
+        const res = plan([...rolls, ready]);
+        const fromShelf = res.picks.filter((p) => p.source === 'finished').reduce((t, p) => t + p.take, 0);
+        const rollShelf = res.picks.filter((p) => p.source === 'roll').reduce((t, p) => t + p.whole, 0);
+        const toCut = res.fulfilledQty - fromShelf;
+        expect(toCut * 1.05).toBeLessThanOrEqual(rollShelf + 1e-6);
+    });
+
+    it('still plans the whole group when the rolls cover it with the core to spare', () => {
+        const res = plan([...rolls, roll('SRB-51', 30), ready]);
+        expect(res.postponed).toEqual([]);
+    });
+});

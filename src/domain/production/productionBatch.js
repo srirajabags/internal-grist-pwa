@@ -1927,7 +1927,8 @@ export const allocateStock = (attrs, subOrders, inventory, batchType, outputType
     // all of them, the preferred pool is used partially rather than skipped, which
     // is what keeps the older weight draining rather than stranding.
     const pools = stockLists.rollPools || [stockLists.rolls];
-    const covers = (pool) => pool.reduce((t, r) => t + r.avail, 0) >= required - 1e-9;
+    // On usable weight, core allowance off, as everywhere a roll is judged enough.
+    const covers = (pool) => pool.reduce((t, r) => t + r.avail, 0) / (1 + ROLL_CORE_ALLOWANCE) >= required - 1e-9;
     const chosenPool = pools.find(covers) || pools.find((p) => p.length > 0) || [];
     const rolls = withForcedRolls(chosenPool, forcedRolls);
     // Ready stock is size-specific; the roll it would otherwise be cut from is not.
@@ -1938,6 +1939,14 @@ export const allocateStock = (attrs, subOrders, inventory, batchType, outputType
     const alternates = finishedBySize(stockLists.alternates, subOrders, batchType, READY_KEY.BLANK);
     const finishedTotal = finished.reduce((s, r) => s + r.avail, 0);
     const rollsTotal = rolls.reduce((s, r) => s + r.avail, 0);
+    // What the rolls can actually turn into output: their recorded weight less the
+    // core allowance. Every test of whether the rolls are ENOUGH uses this, not the
+    // shelf weight. Measured on shelf weight, a group whose rolls were short was
+    // filled to the last kilo of roll and left with no allowance at all: job
+    // 149-1374 was planned 99.75 kg of D-cut on 100.3 kg of roll, needed about
+    // 104.7, and the floor asked for a roll that was not there.
+    const usableRoll = (kg) => num(kg) / (1 + ROLL_CORE_ALLOWANCE);
+    const rollsUsable = usableRoll(rollsTotal);
 
     // Which models still need the press, and so a plate and a minimum run.
     //
@@ -2068,7 +2077,7 @@ export const allocateStock = (attrs, subOrders, inventory, batchType, outputType
             const fromRolls = shortfall > 0 || extra > 0
                 ? takeRolls(rolls, rollTarget(Math.max(shortfall, 0), extra), 'roll')
                 : { picks: [], covered: 0 };
-            const rollCover = Math.min(fromRolls.covered, Math.max(shortfall, 0));
+            const rollCover = Math.min(usableRoll(fromRolls.covered), Math.max(shortfall, 0));
             return {
                 picks: [...fromFinished.picks, ...fromBlanks.picks, ...fill(fromRolls.picks)],
                 covered: fromFinished.covered + fromBlanks.covered + rollCover,
@@ -2132,21 +2141,22 @@ export const allocateStock = (attrs, subOrders, inventory, batchType, outputType
         const { picks } = takeFrom(finished, required, 'finished');
         return { priority: 1, picks, fulfilledQty: required, fulfilled: subOrders, postponed: [] };
     }
-    // Priority 2 — a raw roll (or rolls) covers the whole requirement. The gate is
-    // the requirement itself: a group that can just be covered is still planned,
-    // and the core allowance then takes another roll if one is there to take.
-    if (rollsTotal >= required && required > 0) {
+    // Priority 2 — a raw roll (or rolls) covers the whole requirement, core
+    // allowance included. Rolls that reach the requirement only on their shelf
+    // weight are short by the core, and fall through to the mix or the partial
+    // plan rather than promising output the floor cannot cut.
+    if (rollsUsable >= required - 1e-6 && required > 0) {
         const { picks } = takeRolls(rolls, rollTarget(required), 'roll');
         return { priority: 2, picks: fill(picks), fulfilledQty: required, fulfilled: subOrders,
             postponed: [], ...floorInfo };
     }
     // Priority 3 — mix: rolls take the major share, finished covers the rest.
-    if (rollsTotal > 0 && rollsTotal + finishedTotal >= required && required > 0) {
+    if (rollsTotal > 0 && rollsUsable + finishedTotal >= required - 1e-6 && required > 0) {
         const fromRolls = takeRolls(rolls, rollTarget(required), 'roll');
         // What the rolls answer of the requirement, not of the padded target: the
         // allowance buys fabric and the floor buys a worthwhile run, but neither
-        // fills an order.
-        const rollCover = Math.min(fromRolls.covered, required);
+        // fills an order. Their usable weight, too: the core never becomes a bag.
+        const rollCover = Math.min(usableRoll(fromRolls.covered), required);
         const fromFinished = takeFrom(finished, required - rollCover, 'finished');
         return {
             priority: 3,
@@ -2161,7 +2171,7 @@ export const allocateStock = (attrs, subOrders, inventory, batchType, outputType
     const capacity = rollsTotal + finishedTotal;
     if (capacity > 0) {
         // Ready stock counts only for orders of its own article -- see splitByStock.
-        const { fulfilled, postponed } = splitByStock(batchType, subOrders, finished, rollsTotal);
+        const { fulfilled, postponed } = splitByStock(batchType, subOrders, finished, rollsUsable);
         if (fulfilled.length > 0) {
             const fulfilledQty = fulfilled.reduce((s, so) => s + effectiveQty(batchType, so), 0);
             // Reserve what the sub-orders that fit will consume, not the whole

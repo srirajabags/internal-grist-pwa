@@ -249,10 +249,11 @@ describe('sheet roll widths — standard first, then the sheet\'s own sides', ()
         });
 
         it('still breaks the group when there are too many orders to try every split', () => {
-            // 11 orders: past the exhaustive search. The 14" roll fits six, the 21" five.
+            // 11 orders: past the exhaustive search. The 14" roll fits six, the 21" five
+            // -- with the 5% core allowance, which is why the rolls weigh a little more.
             const plan = buildPlan({
                 batchType: BT, subOrders: Array.from({ length: 11 }, () => kgOrder('14x21')), itemCodes: [],
-                inventory: [roll(1, 14, need * 6.2), roll(2, 21, need * 5.2)], overrides: {}, excluded: []
+                inventory: [roll(1, 14, need * 6.4), roll(2, 21, need * 5.4)], overrides: {}, excluded: []
             });
             expect(plan.groups.flatMap((g) => g.fulfilled)).toHaveLength(11);
         });
