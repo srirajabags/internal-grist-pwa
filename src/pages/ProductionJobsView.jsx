@@ -30,6 +30,7 @@ const PILL_TONE = {
 import Card from '../components/Card';
 import Button from '../components/Button';
 import CreateBatchModal from '../components/CreateBatchModal';
+import WaitingForRollBox from '../components/WaitingForRollBox';
 import CollectionChecklistModal from '../components/CollectionChecklistModal';
 import ReturnChecklistModal from '../components/ReturnChecklistModal';
 import DeleteBatchModal from '../components/DeleteBatchModal';
@@ -2562,6 +2563,9 @@ const ProductionJobsView = ({ onBack, getHeaders, getUrl, userRoles = [] }) => {
                             {/* ---------- LEVEL 1: BATCHES ---------- */}
                             {level === 'batches' && (
                                 <>
+                                    {/* Orders left out of a batch for want of a roll, so
+                                        the office sees what to bring in before the next one. */}
+                                    {scope !== 'closed' && <WaitingForRollBox getHeaders={getHeaders} getUrl={getUrl} reloadKey={batches} />}
                                     {/* Job type filter, and beside it the filter on what
                                         each batch still owes -- the same pills the cards
                                         below show. */}
