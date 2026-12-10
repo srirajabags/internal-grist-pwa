@@ -125,6 +125,20 @@ export const ItemVisual = ({ colour, type, name, size = 'md', form: formProp }) 
                 </g>
             );
             break;
+        case 'pressingboxbag':
+            // Readymade box bag: a front panel with a pressed-on loop handle and the
+            // side gusset seen in depth, which is what sets it apart from a flat bag.
+            shape = (
+                <g stroke={stroke} strokeWidth={sw} strokeLinejoin="round">
+                    <path d="M41 20 C 39 6 57 6 55 20" fill="none" strokeWidth="2.6" strokeLinecap="round" />
+                    <path d="M66 20 L76 14 L76 52 L66 58 Z" fill={accent} />
+                    <path d="M30 20 L40 14 L76 14 L66 20 Z" fill={lighter} />
+                    <rect x="30" y="20" width="36" height="38" rx="1.5" fill={fill} />
+                    <rect x="34" y="18.5" width="7" height="5" rx="1" fill={lighter} strokeWidth="1.2" />
+                    <rect x="55" y="18.5" width="7" height="5" rx="1" fill={lighter} strokeWidth="1.2" />
+                </g>
+            );
+            break;
         case 'pressinghandle':
         case 'manualhandle':
         case 'readymadehandle':

@@ -18,7 +18,7 @@ import { makeItemLabelPng, itemLabelLines, makeLabelsZip } from '../domain/inven
 import Button from '../components/Button';
 import { ItemVisual, Dim } from '../components/itemVisuals';
 import { colourToCss, itemForm, typeName, FORM_LABEL } from '../domain/inventory/itemForms';
-import { SHEET_FORMS, PIECES_PER_BUNDLE, pieceKg, countToKg, primaryUnitFor } from '../domain/inventory/txnDisplay';
+import { SHEET_FORMS, PIECES_PER_BUNDLE, pieceKg, countToKg, primaryUnitFor, countUnitFor } from '../domain/inventory/txnDisplay';
 import { downloadCsv } from '../utils/csvFile';
 import { fetchIsDocOwner } from '../grist/docAccess';
 import { rollsBelowZero, ROLL_EPS } from '../domain/inventory/rollGuard';
@@ -143,14 +143,13 @@ const rowCountToKg = (r) => countToKg({ w: r.w, h: r.h, gsm: r.gsm, type: r.ityp
 // converted to kg from geometry (`derived`), so kg stays the lead denomination.
 // The native count is kept as a secondary readout.
 const rowQty = (r) => {
-    const form = itemForm(r.itype, r.name);
     const recorded = num(r.avail);
     const count = num(r.bundles);
     const kg = recorded > 0 ? recorded : rowCountToKg(r);
     return {
         kg,
         count,
-        countUnit: SHEET_FORMS.has(form) ? 'sheets' : 'bundles',
+        countUnit: countUnitFor(r.itype, r.name),
         // The unit the godown actually books this form in, so a reader can lead
         // with it rather than inferring one from whichever figure is non-zero.
         primaryUnit: primaryUnitFor(r.itype, r.name),
@@ -165,7 +164,8 @@ const rowQty = (r) => {
 const COUNT_UNIT = {
     sheet: 'sheets', bottompattysheet: 'sheets', modelsheet: 'sheets',
     sidepatty: 'bundles', bottompatty: 'bundles',
-    manualhandle: 'bundles', readymadehandle: 'bundles', pressinghandle: 'bundles'
+    manualhandle: 'bundles', readymadehandle: 'bundles', pressinghandle: 'bundles',
+    pressingboxbag: 'bags'
 };
 const rowCount = (r) => {
     const form = itemForm(r.itype, r.name);
@@ -173,7 +173,7 @@ const rowCount = (r) => {
     if (!unit) return null;
     const q = rowQty(r);
     if (q.hasCount) return { unit, count: q.count, derived: false };
-    const perUnit = pieceKg(r) * (SHEET_FORMS.has(form) ? 1 : PIECES_PER_BUNDLE[form]);
+    const perUnit = pieceKg(r) * (SHEET_FORMS.has(form) ? 1 : (PIECES_PER_BUNDLE[form] || 0));
     return (perUnit > 0 && q.kg > 0) ? { unit, count: q.kg / perUnit, derived: true } : null;
 };
 const fmtCount = (v) => Math.round(v).toLocaleString();
@@ -976,7 +976,7 @@ const InventoryView = ({ onBack, getHeaders, getUrl, user }) => {
 
     // Distinct forms present in the current dataset (for the type filter chips).
     const FORM_ORDER = ['roll', 'sheet', 'modelsheet', 'bottompattysheet', 'dcut', 'ucut', 'wcut',
-        'handlebag', 'sidepatty', 'bottompatty', 'manualhandle', 'readymadehandle',
+        'handlebag', 'pressingboxbag', 'sidepatty', 'bottompatty', 'manualhandle', 'readymadehandle',
         'pressinghandle', 'box'];
     const presentForms = FORM_ORDER.filter((f) => rows.some((r) => itemForm(r.itype, r.name) === f));
 
@@ -1269,7 +1269,7 @@ const InventoryView = ({ onBack, getHeaders, getUrl, user }) => {
                                 </p>
                                 <p className="text-xs text-slate-500">
                                     Total available: <span className="font-semibold text-slate-700">{fmtKg(totalAvailable)} kg</span>
-                                    {['sheets', 'bundles'].map((u) => countTotals[u] && (
+                                    {['bags', 'sheets', 'bundles'].map((u) => countTotals[u] && (
                                         <span key={u}>
                                             {' · '}
                                             <span

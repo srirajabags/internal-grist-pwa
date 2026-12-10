@@ -77,6 +77,10 @@ export const materialLabel = (mat) => {
 // Identify the physical form from a Type / readable name string.
 export const itemForm = (type, name) => {
     const s = `${type || ''} ${name || ''}`.toUpperCase();
+    // Readymade pressing box bags are bought in and printed over (owner, 10 Dec
+    // 2026). They are their own article, never a D-cut bag, so they are matched
+    // ahead of the generic bag rule at the end.
+    if (/BOX.?BAG/.test(s)) return 'pressingboxbag';
     if (/HANDLE.*BAG|BAG.*HANDLE/.test(s)) return 'handlebag';
     if (/PRESSING.*HANDLE|HANDLE.*PRESSING/.test(s)) return 'pressinghandle';
     // Manual (2x26) and readymade (2x13) handles are the only handle types there
@@ -105,7 +109,7 @@ export const itemForm = (type, name) => {
 export const FORM_LABEL = {
     roll: 'Roll', sheet: 'Sheet', dcut: 'D-Cut Bag', ucut: 'U-Cut Bag', wcut: 'W-Cut Bag',
     sidepatty: 'Side Patty', bottompatty: 'Bottom Patty',
-    pressinghandle: 'Pressing Handle', handlebag: 'Handle Bag',
+    pressinghandle: 'Pressing Handle', handlebag: 'Handle Bag', pressingboxbag: 'Pressing Box Bag',
     bottompattysheet: 'Bottom Patty Sheet', modelsheet: 'Model No. Sheet',
     manualhandle: 'Manual Handle', readymadehandle: 'Readymade Handle', box: 'Item'
 };

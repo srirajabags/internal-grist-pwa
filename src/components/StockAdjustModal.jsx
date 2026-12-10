@@ -3,7 +3,7 @@ import { X, Loader2, AlertCircle, Plus, Minus, Clock, ClipboardList } from 'luci
 import Button from './Button';
 import { ItemVisual } from './itemVisuals';
 import { typeName } from '../domain/inventory/itemForms';
-import { attrText, countUnitFor, primaryUnitFor } from '../domain/inventory/txnDisplay';
+import { attrText, countUnitFor, primaryUnitFor, booksBothUnits, kgPerPiece, pairedKg } from '../domain/inventory/txnDisplay';
 import { ROLL_ACTIVITY_SQL, summariseRollActivity, reduceCheck, whenText } from '../domain/inventory/rollGuard';
 
 const DOC_ID = '8vRFY3UUf4spJroktByH4u';
@@ -36,6 +36,12 @@ const StockAdjustModal = ({ row, mode: initialMode, available, availableCount = 
     const [unit, setUnit] = useState(() => primaryUnitFor(row.itype, row.name));
     const [saving, setSaving] = useState(false);
     const [error, setError] = useState(null);
+    // Pressing box bags are booked in bags and kg on the same entry. The kg is
+    // filled in from the item's own grams per bag; whoever weighs the bags can
+    // overwrite it, and a blank stays blank until they do.
+    const bothUnits = !isRoll && booksBothUnits(row.itype, row.name);
+    const perBag = bothUnits ? kgPerPiece(available, availableCount) : null;
+    const [kgOverride, setKgOverride] = useState('');
 
     // A roll only ever gets lighter. Its opening weight is the ceiling: what goes
     // back can only be what was taken out, and booking more would invent fabric
@@ -121,8 +127,18 @@ const StockAdjustModal = ({ row, mode: initialMode, available, availableCount = 
     const valid = weight > 0 && (!recount || entered >= 0) && !saving && !overOpening
         && activityReady && !overRoll && (!needsSeparateUse || separateUse);
     const shownAfter = rollCheck ? rollCheck.left : after;
+    // The kg booked beside the bags: what was typed, else the bags at the item's
+    // own weight per bag. Rounded to 10 g, as the godown scale reads.
+    const autoKg = bothUnits ? pairedKg({ count: weight, typedKg: '', perPiece: perBag }) : null;
+    const bagsKg = bothUnits ? pairedKg({ count: weight, typedKg: kgOverride, perPiece: perBag }) : null;
+    const kgMissing = bothUnits && weight > 0 && bagsKg == null;
+    const bothValid = valid && !kgMissing;
 
     const submit = async () => {
+        if (kgMissing) {
+            setError('Enter the weight of these bags too. Pressing box bags are booked in bags and kg together.');
+            return;
+        }
         if (overOpening) {
             setError(`This roll opened at ${fmtKg(openingKg)} kg. Booking ${fmtKg(weight)} kg would put it at `
                 + `${fmtKg(after)} kg — a roll cannot gain weight. At most ${fmtKg(headroom)} kg can go back on.`);
@@ -155,7 +171,9 @@ const StockAdjustModal = ({ row, mode: initialMode, available, availableCount = 
                             Transaction_Type: effectiveMode,
                             // Count_Change_Bundle_ and Weight_Change_Kg_ are
                             // formulas, so the magnitude goes to the plain column.
-                            ...(byCount ? { Count_Bundles_: weight } : { Weight_Kg_: weight }),
+                            ...(bothUnits
+                                ? { Count_Bundles_: weight, Weight_Kg_: bagsKg }
+                                : byCount ? { Count_Bundles_: weight } : { Weight_Kg_: weight }),
                             Location: row.location,
                             Transaction_Time: Date.now() / 1000
                         }
@@ -210,7 +228,7 @@ const StockAdjustModal = ({ row, mode: initialMode, available, availableCount = 
                                     <button
                                         key={m}
                                         type="button"
-                                        onClick={() => { setMode(m); setQty(''); }}
+                                        onClick={() => { setMode(m); setQty(''); setKgOverride(''); }}
                                         className={`inline-flex items-center justify-center gap-1.5 py-2 rounded-xl border text-sm font-semibold transition-colors ${on
                                             ? tone
                                             : 'bg-white text-slate-600 border-slate-200 hover:border-slate-300'}`}
@@ -244,7 +262,7 @@ const StockAdjustModal = ({ row, mode: initialMode, available, availableCount = 
                         </div>
                     )}
 
-                    {!isRoll && (
+                    {!isRoll && !bothUnits && (
                         <div className="grid grid-cols-2 gap-2">
                             {[['count', countUnit], ['kg', 'kg']].map(([key, label]) => (
                                 <button
@@ -269,13 +287,30 @@ const StockAdjustModal = ({ row, mode: initialMode, available, availableCount = 
                         </span>
                         <input
                             type="number" inputMode="decimal" step="0.01" min="0"
-                            value={qty} onChange={(e) => setQty(e.target.value)} autoFocus
-                            onKeyDown={(e) => { if (e.key === 'Enter' && valid) submit(); }}
+                            value={qty} onChange={(e) => { setQty(e.target.value); setKgOverride(''); }} autoFocus
+                            onKeyDown={(e) => { if (e.key === 'Enter' && bothValid) submit(); }}
                             className={`w-full px-3 py-2.5 text-lg font-semibold border rounded-lg outline-none focus:ring-2 ${isAdd
                                 ? 'border-emerald-300 focus:ring-emerald-500'
                                 : 'border-rose-300 focus:ring-rose-500'}`}
                         />
                     </label>
+
+                    {bothUnits && (
+                        <label className="block">
+                            <span className="block text-[11px] text-slate-500 mb-1">
+                                Weight of these bags (kg)
+                                {perBag != null && <span className="text-slate-400"> · filled at {Math.round(perBag * 10000) / 10} g a bag, change it if weighed</span>}
+                            </span>
+                            <input
+                                type="number" inputMode="decimal" step="0.01" min="0"
+                                value={kgOverride !== '' ? kgOverride : (autoKg ?? '')}
+                                placeholder={perBag == null ? 'Weigh the bags' : ''}
+                                onChange={(e) => setKgOverride(e.target.value)}
+                                onKeyDown={(e) => { if (e.key === 'Enter' && bothValid) submit(); }}
+                                className="w-full px-3 py-2 font-semibold border border-slate-300 rounded-lg outline-none focus:ring-2 focus:ring-slate-400"
+                            />
+                        </label>
+                    )}
 
                     {recount && qty !== '' && (
                         <p className="text-xs text-slate-600">
@@ -299,6 +334,9 @@ const StockAdjustModal = ({ row, mode: initialMode, available, availableCount = 
                             Stock after this{rollCheck && pending.length > 0 ? ' and the entries waiting' : ''}: <span className={`font-semibold ${shownAfter < -0.001 ? 'text-red-600' : 'text-slate-800'}`}>
                                 {byCount ? `${Math.round(shownAfter)} ${countUnit}` : `${fmtKg(shownAfter)} kg`}
                             </span>
+                            {bothUnits && bagsKg != null && (
+                                <span className="text-slate-500"> · {fmtKg(isAdd ? num(available) + bagsKg : num(available) - bagsKg)} kg</span>
+                            )}
                             {shownAfter < -0.001 && <span className="text-red-600"> — more than is on hand</span>}
                         </p>
                     )}
@@ -381,7 +419,7 @@ const StockAdjustModal = ({ row, mode: initialMode, available, availableCount = 
                         variant="primary"
                         className={isAdd ? 'bg-emerald-600 hover:bg-emerald-700' : 'bg-rose-600 hover:bg-rose-700'}
                         onClick={submit}
-                        disabled={!valid}
+                        disabled={!bothValid}
                         icon={saving ? Loader2 : isAdd ? Plus : Minus}
                     >
                         {saving ? 'Saving…' : recount ? (delta > 0 ? 'Book the increase' : delta < 0 ? 'Book the shortfall' : 'No change') : isAdd ? 'Add' : 'Reduce'}

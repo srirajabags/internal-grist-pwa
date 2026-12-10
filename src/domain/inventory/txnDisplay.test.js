@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest';
-import { countToKg, primaryUnitFor, countUnitFor, pieceKg } from './txnDisplay';
+import { countToKg, primaryUnitFor, countUnitFor, pieceKg, booksBothUnits, kgPerPiece, pairedKg } from './txnDisplay';
+import { itemForm, typeName } from './itemForms';
 
 // The godown books each form in one unit and only one. Reading stock back in the
 // other unit is how a job that had signed out 25 bundles of side patty reported
@@ -45,5 +46,47 @@ describe('countToKg — what a counted holding weighs', () => {
         // A DCUT bag has no pieces-per-bundle, so a count on one converts to nothing
         // and the booked weight stands.
         expect(countToKg({ w: 12, h: 16, gsm: 75, type: 'DCUT BAG', count: 10 })).toBe(0);
+    });
+});
+
+// Readymade pressing box bags (owner, 10 Dec 2026): bought in, printed over, sold
+// by the piece. Never to be read as a D-cut bag.
+describe('pressing box bags', () => {
+    const name = 'PRESSING BOX BAG - NW BOPP - DARK RED - 110GSM (16x16)';
+
+    it('is its own form, not a D-cut bag', () => {
+        expect(itemForm('PRESSING BOX BAG', name)).toBe('pressingboxbag');
+        expect(typeName('NW BOPP', 'PRESSING BOX BAG', name)).toBe('Non-Woven Pressing Box Bag');
+        // The neighbours keep what they were.
+        expect(itemForm('PRESSING HANDLE')).toBe('pressinghandle');
+        expect(itemForm('DCUT BAG')).toBe('dcut');
+        expect(itemForm('HANDLE BAG')).toBe('handlebag');
+    });
+
+    it('is counted in bags and booked in bags and kg together', () => {
+        expect(primaryUnitFor('PRESSING BOX BAG', name)).toBe('count');
+        expect(countUnitFor('PRESSING BOX BAG', name)).toBe('bags');
+        expect(booksBothUnits('PRESSING BOX BAG', name)).toBe(true);
+        expect(booksBothUnits('DCUT BAG', 'DCUT BAG - NW BOPP - WHITE - 80GSM (16x19)')).toBe(false);
+    });
+
+    it('never guesses kg from flat geometry', () => {
+        expect(countToKg({ w: 16, h: 16, gsm: 110, type: 'PRESSING BOX BAG', count: 3130 })).toBe(0);
+    });
+
+    it('learns grams per bag from its own balance', () => {
+        expect(kgPerPiece(190.65, 3130)).toBeCloseTo(0.0609, 4);
+        expect(kgPerPiece(0, 3130)).toBeNull();
+        expect(kgPerPiece(190.65, 0)).toBeNull();
+    });
+
+    it('books the kg beside the bags: weighed if typed, else at the item\'s own g per bag', () => {
+        const per = kgPerPiece(190.65, 3130);
+        expect(pairedKg({ count: 100, typedKg: '', perPiece: per })).toBe(6.09);
+        expect(pairedKg({ count: 100, typedKg: '6.5', perPiece: per })).toBe(6.5);
+        // Nothing to learn the weight from, nothing typed: the entry has to wait.
+        expect(pairedKg({ count: 100, typedKg: '', perPiece: null })).toBeNull();
+        expect(pairedKg({ count: 100, typedKg: '0', perPiece: per })).toBeNull();
+        expect(pairedKg({ count: 0, typedKg: '', perPiece: per })).toBeNull();
     });
 });

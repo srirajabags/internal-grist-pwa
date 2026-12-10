@@ -9,15 +9,44 @@ export const truthy = (v) => v === true || v === 1 || v === '1' || v === 'true';
 
 // Sheets are booked one at a time; patty and handles in bundles.
 export const SHEET_FORMS = new Set(['sheet', 'bottompattysheet', 'modelsheet']);
-export const countUnitFor = (type, name) => (SHEET_FORMS.has(itemForm(type, name)) ? 'sheets' : 'bundles');
+
+// Forms booked in bags AND kg on every entry. Pressing box bags are sold by the
+// piece, so the bag count is what matters, but the rest of the godown reasons in
+// kg. Their weight cannot be worked out from width x height x GSM either (the
+// gussets make a 16x16 110 GSM box bag about 63 g, not 36 g), so both figures are
+// written each time and neither is derived from the other's geometry.
+export const BOTH_UNIT_FORMS = new Set(['pressingboxbag']);
+export const booksBothUnits = (type, name) => BOTH_UNIT_FORMS.has(itemForm(type, name));
+
+export const countUnitFor = (type, name) => {
+    const form = itemForm(type, name);
+    if (SHEET_FORMS.has(form)) return 'sheets';
+    if (BOTH_UNIT_FORMS.has(form)) return 'bags';
+    return 'bundles';
+};
 
 // How the godown actually books each form, from what the transactions show: rolls
 // and finished bags are weighed (ROLL 608/608 by kg, DCUT BAG 292 of 294, HANDLE
 // BAG 101/101), while sheets, patty and handles are counted (SIDEPATTY 490,
 // SHEET 191, MODEL NUMBER SHEET 132, BOTTOMPATTY SHEET 71, all by count). Forms
 // with no history follow their family: a bag is weighed, a handle is counted.
+// Pressing box bags lead with their bag count: they are sold by the piece.
 const WEIGHED_FORMS = new Set(['roll', 'dcut', 'ucut', 'wcut', 'handlebag', 'box']);
 export const primaryUnitFor = (type, name) => (WEIGHED_FORMS.has(itemForm(type, name)) ? 'kg' : 'count');
+
+// Grams per bag from an item's own balance, for turning a bag count into kg on an
+// entry. null when there is no balance to learn it from.
+export const kgPerPiece = (kg, count) => (num(kg) > 0 && num(count) > 0 ? num(kg) / num(count) : null);
+
+// The kg written beside a bag count. A weight typed in wins (the bags were put on
+// the scale); otherwise the bags at the item's own weight per bag, rounded to
+// 10 g as the godown scale reads. null when neither is known, and the entry must
+// then wait for someone to weigh the bags.
+export const pairedKg = ({ count, typedKg, perPiece }) => {
+    if (typedKg !== '' && typedKg != null) return num(typedKg) > 0 ? num(typedKg) : null;
+    if (perPiece == null || !(num(count) > 0)) return null;
+    return Math.round(num(count) * perPiece * 100) / 100;
+};
 
 export const PIECES_PER_BUNDLE = {
     sidepatty: 50, bottompatty: 50,
