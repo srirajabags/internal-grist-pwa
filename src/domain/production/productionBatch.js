@@ -2047,10 +2047,25 @@ export const allocateStock = (attrs, subOrders, inventory, batchType, outputType
         // The stock lists are arguments so a partial run can pass lists cut down to
         // the orders it keeps: sheets printed for a postponed model are no use to
         // the models that stay (see splitByStock).
-        const ladder = (budget, fin = finished, alts = alternates, extra = floorExtraKg) => {
+        const ladder = (budget, fin = finished, alts = alternates, extra = floorExtraKg, sos = subOrders) => {
             const finTotal = fin.reduce((t, r) => t + r.avail, 0);
             const fromFinished = takeFrom(fin, Math.min(budget, finTotal), 'finished');
             let shortfall = budget - fromFinished.covered;
+            // A blank answers only a model-number order: it is printed into that
+            // model's sheet. The plain orders sharing the white roll -- a 17x17
+            // multi-colour sheet beside a 12x17 model one -- need sheets of their
+            // own size, and a 12x17 blank is no part of them. Job 157-1459 was
+            // handed 1,254 plain 12x17 blanks against its 17x17 orders, after the
+            // W1 and J12 sheets on the shelf had already answered every model
+            // order, and went 12 kg short of roll. So the blank leg is capped at
+            // what the model orders still owe once their printed sheets are drawn.
+            const modelOwed = sos.filter(isModelNumberSheet)
+                .reduce((t, so) => t + effectiveQty(batchType, so, rate), 0);
+            const finType = new Map(fin.map((r) => [r.itemId, norm(r.type)]));
+            const modelPrinted = fromFinished.picks
+                .filter((p) => finType.get(p.itemId) === 'MODEL NUMBER SHEET')
+                .reduce((t, p) => t + p.take, 0);
+            const blankCap = Math.max(modelOwed - modelPrinted, 0);
             // A plain white sheet answers a plain order outright AND is a blank a
             // model number can be printed onto, so the same row appears in both
             // lists. Whatever the finished leg took comes off what the blank leg
@@ -2061,8 +2076,8 @@ export const allocateStock = (attrs, subOrders, inventory, batchType, outputType
                 .map((r) => ({ ...r, avail: r.avail - (spent.get(r.itemId) || 0) }))
                 .filter((r) => r.avail > 1e-9);
             const blanksLeftTotal = blanksLeft.reduce((t, r) => t + r.avail, 0);
-            const fromBlanks = shortfall > 0
-                ? takeFrom(blanksLeft, Math.min(shortfall, blanksLeftTotal), 'blank')
+            const fromBlanks = shortfall > 0 && blankCap > 0
+                ? takeFrom(blanksLeft, Math.min(shortfall, blanksLeftTotal, blankCap), 'blank')
                 : { picks: [], covered: 0 };
             shortfall -= fromBlanks.covered;
             // Only the roll share carries the core allowance: a printed sheet on
@@ -2110,7 +2125,7 @@ export const allocateStock = (attrs, subOrders, inventory, batchType, outputType
             const fin = finishedBySize(stockLists.finished, sos, batchType, READY_KEY.FINISHED);
             const floor = floorFor(sos, fin);
             const res = ladder(qtyOf(sos), fin,
-                finishedBySize(stockLists.alternates, sos, batchType, READY_KEY.BLANK), floor.floorExtraKg);
+                finishedBySize(stockLists.alternates, sos, batchType, READY_KEY.BLANK), floor.floorExtraKg, sos);
             return { ...res, floor };
         };
         const byAge = [...subOrders].sort(

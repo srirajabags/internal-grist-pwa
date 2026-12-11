@@ -405,3 +405,47 @@ describe('allocateStock — short rolls still carry the core allowance', () => {
         expect(res.postponed).toEqual([]);
     });
 });
+
+describe('allocateStock — plain blanks answer only model-number orders', () => {
+    // Job 157-1459: 12x17 model sheets (W1, J12) and 17x17 multi-colour sheets on
+    // one white 17" roll. The W1 sheets on the shelf answered the model order; the
+    // plain 12x17 blanks were then counted against the 17x17 orders, which they
+    // cannot answer, and the job got 12 kg less roll than it needed.
+    const ST = 'ROLLS TO SHEETS';
+    const sheetSo = (id, print, colour, size, qty) => ({
+        id, Model: 'STITCHING', Material: 'NON-WOVEN', Print: print,
+        Quantity: qty, Quantity_Type: 'PIECES', Sheet_Size: size,
+        Bag_Width: '12', Bag_Height: '16', Bag_GSM: '110',
+        Bag_Colour: `["${colour}"]`, Roll_Material: 'NW VIRGIN', Factory_Updated_Date: id
+    });
+    const sheetRow = (itemId, colour, w, h, kg, type) => stock({
+        itemId, type, material: 'NW VIRGIN', colour, gsm: '110', width: String(w), height: String(h), availWeight: kg
+    });
+    const roll17 = (itemId, kg) => stock({ itemId, type: 'ROLL', material: 'NW VIRGIN', colour: 'WHITE', gsm: '110', width: '17', availWeight: kg });
+    const subs = [sheetSo(1, 'MODEL NUMBER', 'W1', '12x17', 500), sheetSo(2, 'MULTI COLOUR', 'WHITE', '17x17', 2600)];
+    const attrs = groupAttrs(ST, subs[0]);
+    const plan = (inventory) => allocateStock(attrs, subs, inventory, ST, undefined, undefined, 0.1);
+    const printedW1 = sheetRow('W1', 'W1', 12, 17, 30, 'MODEL NUMBER SHEET');
+    const blanks = sheetRow('B12', 'WHITE', 12, 17, 18.2, 'SHEET');
+    const rolls = [roll17('R1', 20.6), roll17('R2', 33.7), roll17('R3', 33.3), roll17('R4', 33.4), roll17('R5', 33.5)];
+
+    it('takes no blanks once the printed sheets answer every model order', () => {
+        const res = plan([printedW1, blanks, ...rolls]);
+        expect(res.postponed).toEqual([]);
+        expect(res.picks.filter((p) => p.source === 'blank')).toEqual([]);
+    });
+
+    it('gives the plain orders enough roll for their own sheets, core included', () => {
+        const res = plan([printedW1, blanks, ...rolls]);
+        const plainNeed = effectiveQty(ST, subs[1], 0.1);
+        const rollShelf = res.picks.filter((p) => p.source === 'roll').reduce((t, p) => t + p.whole, 0);
+        expect(rollShelf).toBeGreaterThanOrEqual(plainNeed * 1.05 - 1e-6);
+    });
+
+    it('still prints a model order onto blanks when no printed sheets are there', () => {
+        const res = plan([blanks, ...rolls]);
+        const blankKg = res.picks.filter((p) => p.source === 'blank').reduce((t, p) => t + p.take, 0);
+        expect(blankKg).toBeGreaterThan(0);
+        expect(blankKg).toBeLessThanOrEqual(effectiveQty(ST, subs[0], 0.1) + 1e-6);
+    });
+});
