@@ -3717,8 +3717,17 @@ const jobWorkPlan = (job) => {
     // area when the job is closed, because the model design is printed on every
     // sheet of it; the printing job then sends the orders' share on and the rest
     // back to the godown, printed (outputSplit.printingPlan, modelRuns).
+    // Sheets on the job already printed with a model answer its orders without the
+    // press, so that model has no plate run to cut (modelSheetRuns).
+    const printedKgByModel = new Map();
+    for (const it of splitStock(job.invItemOptions || []).finished) {
+        if (String(it.type || '').trim().toUpperCase() !== 'MODEL NUMBER SHEET') continue;
+        const model = String(it.colour || '').trim().toUpperCase();
+        const kg = it.collectedKg != null ? num(it.collectedKg) : num(it.kg);
+        printedKgByModel.set(model, (printedKgByModel.get(model) || 0) + kg);
+    }
     for (const g of map.values()) {
-        g.minRuns = modelSheetRuns(jobType, g.rows.map(planShape), rate);
+        g.minRuns = modelSheetRuns(jobType, g.rows.map(planShape), rate, printedKgByModel);
         g.orderQty = g.qty;
         g.orderMade = g.made;
         for (const r of g.minRuns) {

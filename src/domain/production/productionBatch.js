@@ -125,7 +125,13 @@ export const modelSheetFloorKgByModel = (subOrders, rate, only) => {
 // asks for a side patty and a handle, and it carries the model number wherever it
 // goes -- but those jobs cut the strip the orders need and nothing more, so the
 // batch type is asked first, exactly as the planner asks it.
-export const modelSheetRuns = (batchType, subOrders, rate) => {
+// `printedKgByModel` (model -> kg of sheets already printed with it, on the job):
+// a model whose orders those sheets answer in full goes through no press, so it
+// has no plate to set up and no run -- the planner gives it no floor either
+// (allocateStock's floorFor). Job 157-1459 drew its J12 sheets off the shelf and
+// the card still asked for the J12 plate's 1,100-sheet run; 800 plain 24x17
+// sheets were cut for nothing.
+export const modelSheetRuns = (batchType, subOrders, rate, printedKgByModel = null) => {
     const runs = [];
     if (!SHEET_TYPES.has(batchType)) return runs;
     for (const [model, m] of modelSheetMinimums(subOrders)) {
@@ -134,6 +140,7 @@ export const modelSheetRuns = (batchType, subOrders, rate) => {
         const ordered = groupOutputCount('ROLLS TO SHEETS', lines, rate);
         const orderSheets = Math.ceil(num(ordered.count) - 1e-9);
         const orderKg = lines.reduce((s, so) => s + effectiveQty('ROLLS TO SHEETS', so, rate), 0);
+        if (printedKgByModel && num(printedKgByModel.get(model)) >= orderKg - 1e-6) continue;
         const runSheets = Math.ceil(withOverage('ROLLS TO SHEETS', m.sheets, rate) - 1e-9);
         // The same kilos the planner put on the roll for this model, worked out the
         // same way -- the card and the plan must not name two different runs.
