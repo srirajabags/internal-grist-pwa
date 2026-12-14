@@ -31,6 +31,8 @@ import Card from '../components/Card';
 import Button from '../components/Button';
 import CreateBatchModal from '../components/CreateBatchModal';
 import WaitingForRollBox from '../components/WaitingForRollBox';
+import MakeForStockModal from '../components/MakeForStockModal';
+import { isStockJob, stockSubOrder } from '../domain/production/stockJobs';
 import CollectionChecklistModal from '../components/CollectionChecklistModal';
 import ReturnChecklistModal from '../components/ReturnChecklistModal';
 import DeleteBatchModal from '../components/DeleteBatchModal';
@@ -259,7 +261,7 @@ const jobScopeCtes = (scope, page) => `
     -- up: an empty batch is a batch somebody still has to fill.
     bj AS (
         SELECT b.id AS batch_id, j.id AS job_id, j.Job_ID AS job_name,
-               j.Job_Overage, j.Inventory_Items,
+               j.Job_Overage, j.Inventory_Items, j.Stock_Bundles, j.Stock_Colour,
                j.Production_Started, j.Production_Started_At,
                j.Production_Completed, j.Production_Completed_At,
                j.From_Date, j.To_Date
@@ -435,6 +437,8 @@ const jobTreeSql = (scope, page) => `
         -- The overage this job was planned with, so a later config change cannot
         -- silently re-price work that has already been run.
         bj.Job_Overage AS job_overage,
+        -- A stock job's own target, standing in for the orders it has none of.
+        bj.Stock_Bundles AS job_stock_bundles, bj.Stock_Colour AS job_stock_colour,
         bj.Inventory_Items AS job_inv_items,
         -- The collection list, in the order the job carries its items: what is on
         -- the shelf, where to look for it, and what this job has already done
@@ -726,6 +730,8 @@ const groupRows = (rows) => {
                     itemName: assigned.code,
                     itemType: assigned.type,
                     overage: f.job_overage,
+                    stockBundles: num(f.job_stock_bundles),
+                    stockColour: f.job_stock_colour || null,
                     invItems, // physical Inventory_Items refs
                     invItemOptions,
                     material: assigned.material,
@@ -799,7 +805,8 @@ const groupRows = (rows) => {
 
     return [...batches.values()].map((b) => ({
         ...b,
-        jobs: [...b._jobs.values()].map((j) => ({ ...j, subOrders: [...j._subs.values()] }))
+        // A stock job has no orders; its target stands in as the one line it makes.
+        jobs: [...b._jobs.values()].map((j) => ({ ...j, subOrders: isStockJob(j) ? [stockSubOrder(j)] : [...j._subs.values()] }))
     }));
 };
 
@@ -1399,6 +1406,7 @@ const ProductionJobsView = ({ onBack, getHeaders, getUrl, userRoles = [] }) => {
     const [updatingJobId, setUpdatingJobId] = useState(null);
     const [updatingBatchId, setUpdatingBatchId] = useState(null);
     const [showCreate, setShowCreate] = useState(false);
+    const [showStock, setShowStock] = useState(false);
     const [completingJob, setCompletingJob] = useState(null);
     // The batch whose collection checklist is open. Collecting is a walk round the
     // godown, so it is confirmed item by item before the flag is set.
@@ -2443,6 +2451,12 @@ const ProductionJobsView = ({ onBack, getHeaders, getUrl, userRoles = [] }) => {
                         </Button>
                     )}
                     {level === 'batches' && scope === 'open' && (
+                        <Button variant="secondary" onClick={() => setShowStock(true)} className="!px-2.5 shrink-0" icon={Warehouse}
+                            title="Make readymade handles for the bags godown, without orders">
+                            <span className="hidden sm:inline">Make for stock</span>
+                        </Button>
+                    )}
+                    {level === 'batches' && scope === 'open' && (
                         <Button variant="primary" onClick={() => setShowCreate(true)} className="!px-2.5 shrink-0 bg-amber-600 hover:bg-amber-700" icon={Plus}>
                             <span className="hidden sm:inline">Create Batch</span>
                         </Button>
@@ -2452,6 +2466,15 @@ const ProductionJobsView = ({ onBack, getHeaders, getUrl, userRoles = [] }) => {
                     </Button>
                 </div>
             </header>
+
+            {showStock && (
+                <MakeForStockModal
+                    getHeaders={getHeaders}
+                    getUrl={getUrl}
+                    onClose={() => setShowStock(false)}
+                    onCreated={() => { setShowStock(false); refresh(); }}
+                />
+            )}
 
             {showCreate && (
                 <CreateBatchModal
@@ -3673,7 +3696,8 @@ const jobWorkPlan = (job) => {
     // before the column existed has nothing in it — neither is a rate the job was
     // planned with, so those fall back to the config. A configured rate of 0
     // lands on the same answer either way.
-    const rate = num(job.overage) > 0 ? num(job.overage) : null;
+    // A stock job makes exactly its target: there is no order to cover misprints for.
+    const rate = isStockJob(job) ? 0 : (num(job.overage) > 0 ? num(job.overage) : null);
     const soQty = (so) => effectiveQty(jobType, planShape(so), rate);
     const countUnit = OUTPUT_COUNT_UNIT[jobType] || 'pieces';
     const soOutput = (so) => {
@@ -4371,6 +4395,9 @@ const OutputModal = ({ job, updating, onClose, onSubmit, checkBooking }) => {
         // goes through the multi-colour machine before any of it is stock
         // (printingPlan). Only over-cutting beyond that goes to the bags godown.
         const { planned, plannedCount } = printingPlan(g);
+        // A stock job's output is all for the shelf: none of it is owed to an
+        // order in the printing area, so every handle goes to the bags godown.
+        const toGodown = isStockJob(job);
         return {
             key: g.key,
             label: g.label,
@@ -4386,7 +4413,9 @@ const OutputModal = ({ job, updating, onClose, onSubmit, checkBooking }) => {
             plannedCount,
             // The operator counts items; the godown books kg. One item's share of
             // the planned weight converts between the two.
-            kgPerItem: plannedCount > 0 ? planned / plannedCount : 0
+            kgPerItem: plannedCount > 0 ? planned / plannedCount : 0,
+            // What the printing area is owed; the rest is booked to the bags godown.
+            owed: toGodown ? 0 : planned
         };
     });
 
@@ -4496,7 +4525,7 @@ const OutputModal = ({ job, updating, onClose, onSubmit, checkBooking }) => {
                     .filter((o) => outputKg(o) > 0 || outputCountOf(o) > 0)
                     .map((o) => ({
                         outputType: o.outputType,
-                        planned: o.planned,
+                        planned: o.owed,
                         count: outputCountOf(o),
                         unit: countUnit,
                         weight: roundWeight(outputKg(o)),
@@ -4586,7 +4615,7 @@ const OutputModal = ({ job, updating, onClose, onSubmit, checkBooking }) => {
                         const typed = entered(o);
                         const kg = outputKg(o);
                         const split = outputSplit({
-                            outputType: o.outputType, unit: countUnit, planned: o.planned,
+                            outputType: o.outputType, unit: countUnit, planned: o.owed,
                             count: outputCountOf(o), weight: kg, allToPrinting: neverStocked
                         });
                         // What the godown will call these: sheets one at a time,
