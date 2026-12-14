@@ -30,8 +30,9 @@ export const outputCodeSpecForJob = (job, output) => {
     return {
         type: output.outputType,
         material: job?.material ?? null,
-        colour: job?.colour ?? null,
-        gsm: d.gsm ?? job?.gsm ?? null,
+        // A stock batch's job carries several colours; each line says its own.
+        colour: output?.stockColour || job?.colour || null,
+        gsm: d.gsm ?? (output?.stockGsm || null) ?? job?.gsm ?? null,
         w: num(d.w),
         h: num(d.h)
     };

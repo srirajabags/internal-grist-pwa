@@ -32,7 +32,7 @@ import Button from '../components/Button';
 import CreateBatchModal from '../components/CreateBatchModal';
 import WaitingForRollBox from '../components/WaitingForRollBox';
 import MakeForStockModal from '../components/MakeForStockModal';
-import { isStockJob, stockSubOrder } from '../domain/production/stockJobs';
+import { isStockJob, stockSubOrders, parseStockLines } from '../domain/production/stockJobs';
 import CollectionChecklistModal from '../components/CollectionChecklistModal';
 import ReturnChecklistModal from '../components/ReturnChecklistModal';
 import DeleteBatchModal from '../components/DeleteBatchModal';
@@ -261,7 +261,7 @@ const jobScopeCtes = (scope, page) => `
     -- up: an empty batch is a batch somebody still has to fill.
     bj AS (
         SELECT b.id AS batch_id, j.id AS job_id, j.Job_ID AS job_name,
-               j.Job_Overage, j.Inventory_Items, j.Stock_Bundles, j.Stock_Colour,
+               j.Job_Overage, j.Inventory_Items, j.Stock_Lines,
                j.Production_Started, j.Production_Started_At,
                j.Production_Completed, j.Production_Completed_At,
                j.From_Date, j.To_Date
@@ -438,7 +438,7 @@ const jobTreeSql = (scope, page) => `
         -- silently re-price work that has already been run.
         bj.Job_Overage AS job_overage,
         -- A stock job's own target, standing in for the orders it has none of.
-        bj.Stock_Bundles AS job_stock_bundles, bj.Stock_Colour AS job_stock_colour,
+        bj.Stock_Lines AS job_stock_lines,
         bj.Inventory_Items AS job_inv_items,
         -- The collection list, in the order the job carries its items: what is on
         -- the shelf, where to look for it, and what this job has already done
@@ -730,8 +730,7 @@ const groupRows = (rows) => {
                     itemName: assigned.code,
                     itemType: assigned.type,
                     overage: f.job_overage,
-                    stockBundles: num(f.job_stock_bundles),
-                    stockColour: f.job_stock_colour || null,
+                    stockLines: parseStockLines(f.job_stock_lines),
                     invItems, // physical Inventory_Items refs
                     invItemOptions,
                     material: assigned.material,
@@ -806,7 +805,7 @@ const groupRows = (rows) => {
     return [...batches.values()].map((b) => ({
         ...b,
         // A stock job has no orders; its target stands in as the one line it makes.
-        jobs: [...b._jobs.values()].map((j) => ({ ...j, subOrders: isStockJob(j) ? [stockSubOrder(j)] : [...j._subs.values()] }))
+        jobs: [...b._jobs.values()].map((j) => ({ ...j, subOrders: isStockJob(j) ? stockSubOrders(j) : [...j._subs.values()] }))
     }));
 };
 
@@ -4415,7 +4414,10 @@ const OutputModal = ({ job, updating, onClose, onSubmit, checkBooking }) => {
             // the planned weight converts between the two.
             kgPerItem: plannedCount > 0 ? planned / plannedCount : 0,
             // What the printing area is owed; the rest is booked to the bags godown.
-            owed: toGodown ? 0 : planned
+            owed: toGodown ? 0 : planned,
+            // A stock job holds every colour at once, so each line names its own
+            // handle item; an order's job books under the roll it was cut from.
+            ...(g.rows?.[0]?.forStock ? { stockColour: g.rows[0].stockColour, stockGsm: g.rows[0].stockGsm } : {})
         };
     });
 
@@ -4526,6 +4528,8 @@ const OutputModal = ({ job, updating, onClose, onSubmit, checkBooking }) => {
                     .map((o) => ({
                         outputType: o.outputType,
                         planned: o.owed,
+                        stockColour: o.stockColour,
+                        stockGsm: o.stockGsm,
                         count: outputCountOf(o),
                         unit: countUnit,
                         weight: roundWeight(outputKg(o)),

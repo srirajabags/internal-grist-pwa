@@ -4,12 +4,15 @@ import Button from './Button';
 import WriteFailureModal from './WriteFailureModal';
 import { writableRecords } from '../grist/gristWrites';
 import { newJournal } from '../grist/writeJournal';
-import { planStockJobs, kgPerBundle } from '../domain/production/stockJobs';
+import { planStockBatch, kgPerBundle, ROLLS_PER_PASS, HANDLE_MACHINE_INCHES } from '../domain/production/stockJobs';
 
 // Readymade handles made for the bags godown, with no order behind them (user,
-// 14 Dec 2026). One ROLLS TO HANDLES batch, one job per colour and weight, each
-// with its rolls and its target in bundles. The floor then runs it like any other
-// batch: collect the rolls, cut, complete -- and the handles go to the bags godown.
+// 14 Dec 2026). One ROLLS TO HANDLES batch with ONE job holding every colour, so
+// the 60" machine runs thirty 2" rolls side by side: the app runs a batch's jobs
+// one at a time, and a job per colour would leave the machine nearly empty (user:
+// "all 60 inch should be covered on machine"). The floor then runs it like any
+// other job -- collect the rolls, cut, complete -- and the handles go to the bags
+// godown, each colour under its own item.
 const DOC_ID = '8vRFY3UUf4spJroktByH4u';
 const BATCH_TYPE = 'ROLLS TO HANDLES';
 
@@ -51,6 +54,8 @@ const MakeForStockModal = ({ getHeaders, getUrl, onClose, onCreated }) => {
     const [error, setError] = useState(null);
     const [lines, setLines] = useState([blankLine()]);
     const [saving, setSaving] = useState(false);
+    // Add rolls of the listed colours until the machine is covered.
+    const [fill, setFill] = useState(false);
     const [failure, setFailure] = useState(null);
 
     const sql = async (query) => {
@@ -92,13 +97,16 @@ const MakeForStockModal = ({ getHeaders, getUrl, onClose, onCreated }) => {
     }, [rolls]);
     const colours = [...shelf.keys()].sort();
 
-    const plan = useMemo(() => planStockJobs(
+    const batch = useMemo(() => planStockBatch(
         lines.filter((l) => l.colour && l.gsm && num(l.bundles) > 0),
-        rolls || []
-    ), [lines, rolls]);
+        rolls || [],
+        { fill }
+    ), [lines, rolls, fill]);
+    const plan = batch.lines;
     const planFor = (key) => plan.find((p) => p.key === key);
     const ready = plan.filter((p) => p.canMake > 0);
     const totalBundles = ready.reduce((t, p) => t + p.canMake, 0);
+    const rollsShort = Math.max(ROLLS_PER_PASS - batch.rollCount, 0);
 
     const setLine = (key, patch) => setLines((ls) => ls.map((l) => (l.key === key ? { ...l, ...patch } : l)));
 
@@ -117,18 +125,18 @@ const MakeForStockModal = ({ getHeaders, getUrl, onClose, onCreated }) => {
                 return (await res.json()).records || [];
             };
             const today = new Date(new Date().toLocaleDateString('en-CA')).getTime() / 1000;
-            const [batch] = await journal.run('Create the ROLLS TO HANDLES batch for stock',
+            const [made] = await journal.run('Create the ROLLS TO HANDLES batch for stock',
                 () => post('Factory_Production_Job_Batches', [{ fields: { Type: BATCH_TYPE, Date: today } }]));
-            await journal.run(`Create ${ready.length} stock job(s)`, () => post('Factory_Production_Jobs', ready.map((p) => ({
+            // One job for every colour, so all the rolls go on the machine together.
+            await journal.run('Create the stock job', () => post('Factory_Production_Jobs', [{
                 fields: {
-                    Factory_Production_Job_Batch: batch.id,
-                    Inventory_Items: ['L', ...p.rolls.map((r) => num(r.id))],
-                    // Exactly the target: no order to allow misprints for.
+                    Factory_Production_Job_Batch: made.id,
+                    Inventory_Items: ['L', ...ready.flatMap((p) => p.rolls.map((r) => num(r.id)))],
+                    // Exactly the targets: no order to allow misprints for.
                     Job_Overage: 0,
-                    Stock_Bundles: p.canMake,
-                    Stock_Colour: p.colour
+                    Stock_Lines: JSON.stringify(ready.map((p) => ({ colour: p.colour, gsm: num(p.gsm), bundles: p.canMake })))
                 }
-            }))));
+            }]));
             onCreated();
         } catch (err) {
             setFailure({ title: 'Making the stock batch did not finish', error: err.message || String(err), steps: journal.steps });
@@ -146,7 +154,7 @@ const MakeForStockModal = ({ getHeaders, getUrl, onClose, onCreated }) => {
                     <div className="w-9 h-9 rounded-lg bg-amber-100 text-amber-700 flex items-center justify-center shrink-0"><Warehouse size={18} /></div>
                     <div className="min-w-0 flex-1">
                         <h2 className="font-bold text-slate-800">Make handles for stock</h2>
-                        <p className="text-xs text-slate-500">Readymade handles (2″ × 13″) for the bags godown, without orders. One job per colour.</p>
+                        <p className="text-xs text-slate-500">Readymade handles (2″ × 13″) for the bags godown, without orders. All colours run together as one job.</p>
                     </div>
                     <button type="button" onClick={onClose} className="p-1 rounded hover:bg-slate-100" aria-label="Close"><X size={18} /></button>
                 </div>
@@ -195,6 +203,9 @@ const MakeForStockModal = ({ getHeaders, getUrl, onClose, onCreated }) => {
                                             Needs about {kgText(p.needKg)} of roll · gets {p.rolls.length} roll{p.rolls.length === 1 ? '' : 's'} ({kgText(p.rollKg)})
                                             {p.rolls.length > 0 && <span className="text-slate-400"> · {p.rolls.map((r) => String(r.name).replace(/^ROLL_/, '')).join(', ')}</span>}
                                         </p>
+                                        {p.added > 0 && (
+                                            <p className="text-sky-700">Raised to {p.canMake} bundles to fill the machine (+{p.added}).</p>
+                                        )}
                                         {p.short > 0 && (
                                             <p className="text-amber-700 flex items-start gap-1">
                                                 <AlertTriangle size={13} className="mt-0.5 shrink-0" />
@@ -214,6 +225,30 @@ const MakeForStockModal = ({ getHeaders, getUrl, onClose, onCreated }) => {
                             </div>
                         );
                     })}
+                    {rolls != null && ready.length > 0 && (
+                        <div className={`rounded-lg border p-3 text-sm space-y-2 ${batch.covered ? 'border-emerald-200 bg-emerald-50' : 'border-amber-300 bg-amber-50'}`}>
+                            <p className={`font-semibold tabular-nums ${batch.covered ? 'text-emerald-800' : 'text-amber-800'}`}>
+                                Machine: {batch.rollCount} of {ROLLS_PER_PASS} rolls · {batch.inchesCovered}″ of {HANDLE_MACHINE_INCHES}″ covered
+                            </p>
+                            {!batch.covered && (
+                                <>
+                                    <p className="text-xs text-amber-800">
+                                        {rollsShort} more 2″ roll{rollsShort === 1 ? '' : 's'} needed to cover the machine. Add colours, raise bundles, or let the app add rolls of the colours on the list.
+                                    </p>
+                                    <label className="flex items-center gap-2 text-xs font-semibold text-amber-900">
+                                        <input id="stock-fill" type="checkbox" checked={fill} onChange={(e) => setFill(e.target.checked)} />
+                                        Add rolls to fill the machine
+                                    </label>
+                                </>
+                            )}
+                            {batch.covered && fill && (
+                                <label className="flex items-center gap-2 text-xs text-emerald-900">
+                                    <input id="stock-fill-on" type="checkbox" checked={fill} onChange={(e) => setFill(e.target.checked)} />
+                                    Rolls added to fill the machine
+                                </label>
+                            )}
+                        </div>
+                    )}
                     {rolls != null && (
                         <button type="button" onClick={() => setLines((ls) => [...ls, blankLine()])}
                             className="w-full py-2 rounded-lg border border-dashed border-slate-300 text-sm font-semibold text-slate-600 flex items-center justify-center gap-1.5">
@@ -224,10 +259,14 @@ const MakeForStockModal = ({ getHeaders, getUrl, onClose, onCreated }) => {
 
                 <div className="px-4 py-3 border-t border-slate-100 flex items-center gap-3">
                     <p className="text-xs text-slate-500 min-w-0 flex-1 tabular-nums">
-                        {ready.length > 0 ? `${ready.length} job${ready.length === 1 ? '' : 's'} · ${totalBundles.toLocaleString('en-IN')} bundles, all to the bags godown` : 'Pick a colour, its GSM and the bundles to make.'}
+                        {ready.length === 0
+                            ? 'Pick a colour, its GSM and the bundles to make.'
+                            : batch.covered
+                                ? `${ready.length} colour${ready.length === 1 ? '' : 's'} · ${totalBundles.toLocaleString('en-IN')} bundles, all to the bags godown`
+                                : `Cover the machine first: ${batch.rollCount} of ${ROLLS_PER_PASS} rolls`}
                     </p>
                     <Button variant="secondary" onClick={onClose}>Cancel</Button>
-                    <Button variant="primary" onClick={create} disabled={saving || ready.length === 0} icon={saving ? Loader2 : Plus}
+                    <Button variant="primary" onClick={create} disabled={saving || ready.length === 0 || !batch.covered} icon={saving ? Loader2 : Plus}
                         className="bg-amber-600 hover:bg-amber-700">Create batch</Button>
                 </div>
             </div>
