@@ -18,8 +18,9 @@ import { makeItemLabelPng, itemLabelLines, makeLabelsZip } from '../domain/inven
 import Button from '../components/Button';
 import { ItemVisual, Dim } from '../components/itemVisuals';
 import { colourToCss, itemForm, typeName, FORM_LABEL } from '../domain/inventory/itemForms';
-import { SHEET_FORMS, PIECES_PER_BUNDLE, pieceKg, countToKg, primaryUnitFor, countUnitFor } from '../domain/inventory/txnDisplay';
+import { SHEET_FORMS, PIECES_PER_BUNDLE } from '../domain/inventory/txnDisplay';
 import { downloadCsv } from '../utils/csvFile';
+import { SUMMARY_BY_CODE_TABLE, sqlByCode, rowQty, rowCount } from '../domain/inventory/stockSnapshot';
 import { fetchIsDocOwner } from '../grist/docAccess';
 import { rollsBelowZero, ROLL_EPS } from '../domain/inventory/rollGuard';
 
@@ -28,35 +29,13 @@ const DOC_ID = '8vRFY3UUf4spJroktByH4u';
 // Grist summary tables that aggregate Inventory_Transactions. Item attributes
 // (Type/Material/Colour/GSM/dimensions/readable code) live on Inventory_Item_Codes;
 // the physical item id (e.g. "ROLL_26-06-2026_1") lives on Inventory_Items.
-const ACKED_GODOWN_FILTER = `
-        s.Location IN ('ROLLS GODOWN', 'BAGS GODOWN')
-        AND s.Incharge_Ack = 1
-`;
 const ACKED_ROLLS_GODOWN_FILTER = `
         s.Location = 'ROLLS GODOWN'
         AND s.Incharge_Ack = 1
 `;
 
-const SUMMARY_BY_CODE_TABLE = 'Inventory_Transactions_summary_Incharge_Ack_Item_Code_Location';
 const SUMMARY_BY_ID_TABLE = 'Inventory_Transactions_summary_Incharge_Ack_Item_Code_Item_ID_Location';
 
-const sqlByCode = (summaryTable) => `
-    SELECT
-        s.Item_Code AS code_ref,
-        s.Location AS location,
-        s.Available_Weight_Kg_ AS avail,
-        s.Weight_Kg_ AS total,
-        s.Available_Count_Bundles_ AS bundles,
-        s.count AS cnt,
-        ic.Item_Code AS name, ic.Type AS itype,
-        ic.Material AS mat, ic.Colour AS col, ic.GSM AS gsm,
-        ic.Width_Inches_ AS w, ic.Height_Inches_ AS h
-    FROM ${summaryTable} s
-    LEFT JOIN Inventory_Item_Codes ic ON ic.id = s.Item_Code
-    WHERE s.Item_Code != 0
-        AND ${ACKED_GODOWN_FILTER}
-    ORDER BY s.Location, ic.Item_Code
-`;
 
 const sqlById = (summaryTable) => `
     SELECT
@@ -128,54 +107,6 @@ const DERIVED_COL = {
     item: (r) => typeName(r.mat, r.itype, r.name)
 };
 
-// Production always plans in kg, so kg is the lead denomination everywhere. Godown
-// stock, though, is booked by hand in either weight or count; a count-only line is
-// converted to kg via piece geometry. Sheets are counted as individual sheets;
-// patty/handle in bundles of a fixed piece count.
-// Forms booked one sheet at a time need no bundle multiplier (SHEET_FORMS, shared
-// with the transaction views): bottom-patty and model-number sheets belong there,
-// not with the patties they are cut into — booking them per bundle would
-// overstate stock 50-fold. The conversion itself lives in domain/inventory/txnDisplay, so the
-// stock views and the production allocator read counted stock the same way.
-const rowCountToKg = (r) => countToKg({ w: r.w, h: r.h, gsm: r.gsm, type: r.itype, name: r.name, count: r.bundles });
-
-// Quantity for a row, always led by kg. Booked weight wins; a count-only line is
-// converted to kg from geometry (`derived`), so kg stays the lead denomination.
-// The native count is kept as a secondary readout.
-const rowQty = (r) => {
-    const recorded = num(r.avail);
-    const count = num(r.bundles);
-    const kg = recorded > 0 ? recorded : rowCountToKg(r);
-    return {
-        kg,
-        count,
-        countUnit: countUnitFor(r.itype, r.name),
-        // The unit the godown actually books this form in, so a reader can lead
-        // with it rather than inferring one from whichever figure is non-zero.
-        primaryUnit: primaryUnitFor(r.itype, r.name),
-        derived: recorded <= 0 && kg > 0,
-        hasCount: count > 0
-    };
-};
-
-// Piece readout for the summary totals: sheets are counted individually, patty
-// and handle in bundles. A line booked only by weight is converted back to a
-// count from piece geometry (`derived`), so the totals cover every row they can.
-const COUNT_UNIT = {
-    sheet: 'sheets', bottompattysheet: 'sheets', modelsheet: 'sheets',
-    sidepatty: 'bundles', bottompatty: 'bundles',
-    manualhandle: 'bundles', readymadehandle: 'bundles', pressinghandle: 'bundles',
-    pressingboxbag: 'bags'
-};
-const rowCount = (r) => {
-    const form = itemForm(r.itype, r.name);
-    const unit = COUNT_UNIT[form];
-    if (!unit) return null;
-    const q = rowQty(r);
-    if (q.hasCount) return { unit, count: q.count, derived: false };
-    const perUnit = pieceKg(r) * (SHEET_FORMS.has(form) ? 1 : (PIECES_PER_BUNDLE[form] || 0));
-    return (perUnit > 0 && q.kg > 0) ? { unit, count: q.kg / perUnit, derived: true } : null;
-};
 const fmtCount = (v) => Math.round(v).toLocaleString();
 
 // CSV of exactly what the list is showing — the rows left after the search, the
