@@ -56,6 +56,7 @@ import { printingPlan, outputSplit, quantityFields, roundCount, countDivisor } f
 import { writableRecords } from '../grist/gristWrites';
 import { newJournal } from '../grist/writeJournal';
 import { jobLedger, batchLedger, outputBreakdown, drawnKg } from '../domain/production/jobLedger';
+import { byRollWidth } from '../domain/production/jobOrder';
 import { downloadCsv } from '../utils/csvFile';
 import { wrapRows, wrapOverflows } from '../utils/gridRows';
 import useDeviceType from '../hooks/useDeviceType';
@@ -812,9 +813,10 @@ const groupRows = (rows) => {
 // The order a list of jobs is worked in: whatever is on the machine right now
 // first, then everything still to do, then what is finished. An operator opening a
 // batch is looking for the next thing to run, and on a long batch that was buried
-// under a screenful of jobs already done.
+// under a screenful of jobs already done. Within each, narrow roll to wide roll --
+// the order the floor runs them.
 const jobRank = (job) => (job.completed ? 2 : job.started ? 0 : 1);
-const byWorkOrder = (a, b) => jobRank(a) - jobRank(b) || num(a.id) - num(b.id);
+const byWorkOrder = (a, b) => jobRank(a) - jobRank(b) || byRollWidth(a, b);
 
 // How far through a batch the floor is.
 //
@@ -1030,7 +1032,7 @@ const BatchProgress = ({ batch }) => {
     const ran = batch.completedAt ? elapsedText(batch.startedAt, batch.completedAt) : '';
     // Only jobs that have actually moved something have a ledger to show, and only
     // jobs that cut a roll can.
-    const moved = splitJobs(jobs).real.filter((j) => j.started || j.completed);
+    const moved = splitJobs(jobs).real.filter((j) => j.started || j.completed).sort(byRollWidth);
     // What the batch set out to make, so the total line answers the same question
     // as the rows above it.
     const plannedTotal = moved.reduce((sum, j) => sum + num(jobWorkPlan(j).totals.cutKg), 0);

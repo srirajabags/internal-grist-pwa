@@ -27,6 +27,7 @@ import {
     bagPieceCount
 } from '../domain/production/productionBatch';
 import { existingJobsSql, godownStockSql } from '../domain/production/batchPlanQueries';
+import { byRollWidth } from '../domain/production/jobOrder';
 
 const DOC_ID = '8vRFY3UUf4spJroktByH4u';
 const BATCHES_TABLE = 'Factory_Production_Job_Batches';
@@ -767,6 +768,13 @@ const CreateBatchModal = ({ onClose, onCreated, getHeaders, getUrl }) => {
         // Every write, in order, so a refusal part-way can be reported as an
         // account of what landed rather than a single line of red text.
         const journal = newJournal();
+        // The width of the roll a group cuts: the roll it was given, else the width
+        // the group asked for. Sorts the jobs so they are made narrow roll first.
+        const invById = new Map((planInputs.current?.inventory || []).map((r) => [r.itemId, r]));
+        const groupRollWidth = (g) => {
+            const roll = (g.picks || []).find((p) => p.source === 'roll');
+            return (roll && invById.get(roll.itemId)?.width) || g.attrs?.rollWidth || g.attrs?.width;
+        };
         try {
             const today = todayStr();
 
@@ -797,7 +805,12 @@ const CreateBatchModal = ({ onClose, onCreated, getHeaders, getUrl }) => {
 
                 // Two-way refs mean setting Factory_Production_Job_Batch + Sub_Orders
                 // auto-populates batch.Jobs and each sub-order's Factory_Production_Jobs.
-                const jobRecords = plan.groups.filter((g) => g.fulfilled.length > 0).map((g) => {
+                // Made narrow roll first, so the job numbers run in the order the
+                // floor puts the rolls on the machine.
+                const jobRecords = plan.groups.filter((g) => g.fulfilled.length > 0)
+                    .map((g) => ({ g, width: groupRollWidth(g) }))
+                    .sort((a, b) => byRollWidth(a, b))
+                    .map(({ g }) => {
                     const itemIds = [...new Set(g.picks.map((p) => p.itemId))];
                     return {
                         fields: {
