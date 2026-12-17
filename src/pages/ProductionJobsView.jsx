@@ -57,6 +57,7 @@ import { writableRecords } from '../grist/gristWrites';
 import { newJournal } from '../grist/writeJournal';
 import { jobLedger, batchLedger, outputBreakdown, drawnKg } from '../domain/production/jobLedger';
 import { byRollWidth } from '../domain/production/jobOrder';
+import { OUTPUT_BOOKED_SQL, firstBooked } from '../domain/production/outputBooked';
 import { downloadCsv } from '../utils/csvFile';
 import { wrapRows, wrapOverflows } from '../utils/gridRows';
 import useDeviceType from '../hooks/useDeviceType';
@@ -1880,6 +1881,18 @@ const ProductionJobsView = ({ onBack, getHeaders, getUrl, userRoles = [] }) => {
         return truthy(row?.fields?.done);
     };
 
+    // The output itself, for a job whose completion flag never landed. Same rule
+    // as above: a read that fails does not block the save.
+    const outputAlreadyBooked = async (headers, jobId) => {
+        const res = await fetch(getUrl(`/api/docs/${DOC_ID}/sql`), {
+            method: 'POST',
+            headers: { ...headers, 'Content-Type': 'application/json' },
+            body: JSON.stringify({ sql: OUTPUT_BOOKED_SQL, args: [num(jobId)] })
+        });
+        if (!res.ok) return null;
+        return firstBooked((await res.json()).records);
+    };
+
     const submitJobOutput = async (job, form) => {
         setUpdatingJobId(job.id);
         const journal = newJournal();
@@ -1905,6 +1918,29 @@ const ProductionJobsView = ({ onBack, getHeaders, getUrl, userRoles = [] }) => {
                     `${jobLabel(job)} was already completed, so its output is already booked — `
                     + 'nothing was written a second time. If what was recorded is wrong, those '
                     + 'transactions have to be reversed rather than booked again.'
+                );
+                return;
+            }
+            // The output went in but the job was never marked done -- the last
+            // write did not land. Booking again would double it, so finish what the
+            // first save started: mark the job completed and say so.
+            const booked = await outputAlreadyBooked(headers, job.id);
+            if (booked) {
+                const jobFields = { Production_Completed: true };
+                if (!job.started) jobFields.Production_Started = true;
+                await journal.run(
+                    `Mark ${jobLabel(job)} completed`,
+                    () => writeRecords(JOBS_TABLE, 'PATCH', {
+                        records: writableRecords(JOBS_TABLE, [{ id: job.id, fields: jobFields }])
+                    })
+                );
+                setCompletingJob(null);
+                await fetchData(true);
+                const at = formatDateTime(booked.at);
+                setError(
+                    `${jobLabel(job)}'s output was already saved${at ? ` (${at})` : ''}, so nothing was `
+                    + 'booked a second time. The job is now marked completed. If the numbers saved '
+                    + 'then were wrong, ask the office to correct them.'
                 );
                 return;
             }
