@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { snapshotTotals, snapshotCsv, rowQty } from './stockSnapshot';
+import { snapshotTotals, snapshotCsv, rowQty, ROLLS_DAY_SQL, rollsDayArgs, rollsDayFields } from './stockSnapshot';
 
 const row = (over) => ({ location: 'ROLLS GODOWN', name: 'ROLL - NW REGULAR - RED - 80GSM (36)', itype: 'ROLL', mat: 'NW REGULAR', col: 'RED', gsm: '80', w: '36', h: '', avail: 0, bundles: 0, ...over });
 
@@ -32,5 +32,24 @@ describe('stock snapshot — the godowns totalled the way the Inventory page doe
         expect(lines).toHaveLength(3);
         expect(lines[0]).toMatch(/^Location,Item Code/);
         expect(lines[2]).toContain('"RED, DARK"');
+    });
+});
+
+describe('rolls day (register format)', () => {
+    it('works the closing the register way', () => {
+        const f = rollsDayFields({ bf: 29577.71, used: 945.54, ret: 395.75, nw: 0, waiting: 441.22 }, 1797379200);
+        expect(f).toEqual({
+            Rolls_Day: 1797379200, Rolls_BF: 29577.71, Rolls_Used: 945.54, Rolls_Return: 395.75,
+            Rolls_New_Stock: 0, Rolls_Closing: 29027.92, Rolls_Waiting_Ack: 441.22
+        });
+    });
+
+    it('treats a missing row as zero', () => {
+        expect(rollsDayFields(null, 5).Rolls_Closing).toBe(0);
+    });
+
+    it('lines the arguments up with the query', () => {
+        expect(rollsDayArgs(10, 20, 30)).toEqual([10, 10, 20, 10, 20, 10, 20, 10, 20, 30]);
+        expect((ROLLS_DAY_SQL.match(/\?/g) || []).length).toBe(10);
     });
 });

@@ -117,3 +117,58 @@ export const snapshotCsv = (rows) => {
             .map(csvCell).join(','));
     return [head.join(','), ...lines].join('\n') + '\n';
 };
+
+// Yesterday's rolls, the way the godown's register writes them: opening balance,
+// used, returned, new stock, closing. (User, 18 Dec 2026: the register could not
+// be tallied against the snapshot.)
+//
+// The stock totals above count only acknowledged entries, which is right for "what
+// is on the shelf at 05:30" but wrong for a register: the incharge acknowledges
+// some of a day's returns the next morning, so the snapshot's figure fell short of
+// the day's closing by whatever was still waiting. 16 Dec: 361.93 kg of returns
+// acknowledged at 05:52 on the 17th, 20 minutes after the snapshot.
+//
+// So these figures go by the day an entry is dated, acknowledged or not, and say
+// separately how much of that day was still waiting for the incharge -- the
+// entries to look at first when the register does not tally.
+//
+// Args: [dayStart, dayStart, dayEnd, dayStart, dayEnd, dayStart, dayEnd,
+//        dayStart, dayEnd, asOf] -- see rollsDayArgs.
+export const ROLLS_DAY_SQL = `
+    SELECT
+      SUM(CASE WHEN t.Transaction_Time < ? THEN t.Weight_Change_Kg_ ELSE 0 END) AS bf,
+      SUM(CASE WHEN t.Transaction_Time >= ? AND t.Transaction_Time < ? AND t.Transaction_Type = 'LESS' THEN t.Weight_Kg_ ELSE 0 END) AS used,
+      SUM(CASE WHEN t.Transaction_Time >= ? AND t.Transaction_Time < ? AND t.Transaction_Type = 'ADD' THEN t.Weight_Kg_ ELSE 0 END) AS ret,
+      SUM(CASE WHEN t.Transaction_Time >= ? AND t.Transaction_Time < ? AND t.Transaction_Type = 'NEW STOCK' THEN t.Weight_Kg_ ELSE 0 END) AS nw,
+      SUM(CASE WHEN t.Transaction_Time >= ? AND t.Transaction_Time < ?
+                AND (COALESCE(t.Incharge_Ack, 0) = 0 OR COALESCE(t.Acknowledged_At, 0) > ?)
+               THEN t.Weight_Kg_ ELSE 0 END) AS waiting
+      FROM Inventory_Transactions t
+      JOIN Inventory_Items i ON i.id = t.Item_ID
+      JOIN Inventory_Item_Codes c ON c.id = i.Item_Code
+     WHERE c.Type = 'ROLL' AND t.Location = 'ROLLS GODOWN'`;
+
+// dayStart/dayEnd in epoch seconds (IST midnight to midnight); asOf = the moment
+// "waiting" is judged at, normally when the snapshot is taken.
+export const rollsDayArgs = (dayStart, dayEnd, asOf) =>
+    [dayStart, dayStart, dayEnd, dayStart, dayEnd, dayStart, dayEnd, dayStart, dayEnd, asOf];
+
+const r2 = (v) => Math.round((Number(v) || 0) * 100) / 100;
+
+// The query's one row, as the snapshot's columns. Closing is worked the register's
+// way -- BF − used + return + new stock -- so the two can be read side by side.
+export const rollsDayFields = (row, dayEpoch) => {
+    const bf = r2(row?.bf);
+    const used = r2(row?.used);
+    const ret = r2(row?.ret);
+    const nw = r2(row?.nw);
+    return {
+        Rolls_Day: dayEpoch,
+        Rolls_BF: bf,
+        Rolls_Used: used,
+        Rolls_Return: ret,
+        Rolls_New_Stock: nw,
+        Rolls_Closing: r2(bf - used + ret + nw),
+        Rolls_Waiting_Ack: r2(row?.waiting)
+    };
+};

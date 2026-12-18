@@ -10,8 +10,16 @@
 // STOCK_SNAPSHOT_GZ_B64 like plate-sync-cron. A second run on the same day does
 // nothing unless --force.
 //
-//   GRIST_API_KEY=xxxx node scripts/stock-snapshot.mjs [--dry-run] [--force]
-import { SUMMARY_BY_CODE_TABLE, sqlByCode, snapshotTotals, snapshotCsv } from '../src/domain/inventory/stockSnapshot.js';
+// Each row also carries yesterday's rolls in the register's format (BF, used,
+// return, new stock, closing, and how much was still waiting for the incharge),
+// so the godown's manual book can be tallied against it line by line.
+// --backfill fills those columns on rows saved before they existed.
+//
+//   GRIST_API_KEY=xxxx node scripts/stock-snapshot.mjs [--dry-run] [--force] [--backfill]
+import {
+    SUMMARY_BY_CODE_TABLE, sqlByCode, snapshotTotals, snapshotCsv,
+    ROLLS_DAY_SQL, rollsDayArgs, rollsDayFields
+} from '../src/domain/inventory/stockSnapshot.js';
 
 const BASE = (process.env.GRIST_URL || 'https://grist.srirajabags.in').replace(/\/$/, '');
 const KEY = process.env.GRIST_API_KEY;
@@ -20,6 +28,10 @@ const TABLE = 'Stock_Snapshots';
 const args = new Set(process.argv.slice(2));
 const DRY = args.has('--dry-run');
 const FORCE = args.has('--force');
+const BACKFILL = args.has('--backfill');
+const DAY = 86400;
+// Grist Dates are that calendar day at 00:00 UTC; India's day starts 5h30 earlier.
+const IST_OFFSET = 5.5 * 3600;
 
 if (!KEY) { console.error('Set GRIST_API_KEY and try again.'); process.exit(1); }
 
@@ -41,7 +53,26 @@ const istDay = () => {
     return { day, epoch: Date.UTC(ist.getUTCFullYear(), ist.getUTCMonth(), ist.getUTCDate()) / 1000 };
 };
 
+// The day before a snapshot date, in the register's terms, judged as at `asOf`.
+const rollsDay = async (snapshotEpoch, asOf) => {
+    const dayEpoch = snapshotEpoch - DAY;          // yesterday, as a Grist Date
+    const start = dayEpoch - IST_OFFSET;           // yesterday 00:00 IST
+    const [row] = await sql(ROLLS_DAY_SQL, rollsDayArgs(start, start + DAY, asOf));
+    return rollsDayFields(row, dayEpoch);
+};
+
+const backfill = async () => {
+    const rows = await sql(`SELECT id, Snapshot_Date AS d, Taken_At AS at FROM ${TABLE} ORDER BY Snapshot_Date`);
+    const records = [];
+    for (const r of rows) records.push({ id: r.id, fields: await rollsDay(num(r.d), num(r.at)) });
+    records.forEach((r) => console.log(`row ${r.id}:`, JSON.stringify(r.fields)));
+    if (DRY || records.length === 0) return;
+    await api(`/tables/${TABLE}/records`, { method: 'PATCH', body: JSON.stringify({ records }) });
+    console.log(`Filled the rolls columns on ${records.length} row(s).`);
+};
+
 const main = async () => {
+    if (BACKFILL) return backfill();
     const { day, epoch } = istDay();
     if (!FORCE && !DRY) {
         const [done] = await sql(`SELECT id FROM ${TABLE} WHERE Snapshot_Date = ? LIMIT 1`, [epoch]);
@@ -61,6 +92,7 @@ const main = async () => {
         Bags_Godown_Kg: round(t.byLocation['BAGS GODOWN']),
         Lines: t.lines
     };
+    Object.assign(fields, await rollsDay(epoch, fields.Taken_At));
     console.log(`Stock on ${day}:`, JSON.stringify(fields));
     if (DRY) return;
     const csv = snapshotCsv(rows);
