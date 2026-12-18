@@ -21,7 +21,8 @@ export const existingJobsSql = () => `
     SELECT j.id AS id, b.Type AS type, j.Sub_Orders AS subOrders,
            j.Inventory_Items AS invItems, j.Job_Overage AS overage,
            COALESCE(b.Remaining_Inventory_Returned, 0) AS returned,
-           d.kg AS drawn
+           d.kg AS drawn,
+           COALESCE(j.Production_Completed, 0) AS completed
     FROM Factory_Production_Jobs j
     LEFT JOIN Factory_Production_Job_Batches b ON b.id = j.Factory_Production_Job_Batch
     LEFT JOIN drawn d ON d.job = j.id`;

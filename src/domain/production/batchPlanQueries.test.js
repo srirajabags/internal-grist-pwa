@@ -60,7 +60,7 @@ beforeEach(() => {
     db = new SQL.Database();
     db.exec(`
         CREATE TABLE Factory_Production_Jobs (id INTEGER PRIMARY KEY, Factory_Production_Job_Batch INTEGER,
-            Sub_Orders TEXT, Inventory_Items TEXT, Job_Overage NUMERIC);
+            Sub_Orders TEXT, Inventory_Items TEXT, Job_Overage NUMERIC, Production_Completed INTEGER);
         CREATE TABLE Factory_Production_Job_Batches (id INTEGER PRIMARY KEY, Type TEXT, Remaining_Inventory_Returned INTEGER);
         CREATE TABLE Inventory_Transactions (id INTEGER PRIMARY KEY, Production_Job INTEGER, Transaction_Type TEXT, Weight_Kg_ NUMERIC);
         CREATE TABLE Inventory_Item_Codes (id INTEGER PRIMARY KEY, Type TEXT, Material TEXT, Colour TEXT, GSM NUMERIC,

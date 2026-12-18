@@ -318,3 +318,24 @@ describe('missing items as a CSV for Inventory_Items', () => {
         expect(missingItemsCsvRows([{ spec: roll }])[0][1]).toBe('ROLL - NW REGULAR - IVORY - 110GSM (14)');
     });
 });
+
+describe('pressing handles wait for their bags', () => {
+    const so = (id, bagDone) => ({
+        id, Model: 'HANDLE', Material: 'NON-WOVEN', Bag_Colour: 'WHITE', Bag_GSM: '80',
+        Bag_Width: '14', Bag_Height: '18', Handle_Colour: 'WHITE', Quantity: 1000, Quantity_Type: 'PIECES',
+        _bagDone: bagDone
+    });
+    const plan = (subOrders) => buildPlan({
+        batchType: 'ROLLS TO PRESSING HANDLES', subOrders, itemCodes: [], inventory: [], overrides: {}, excluded: []
+    });
+
+    it('holds back a shop whose bags are not produced yet', () => {
+        const p = plan([so(1, true), so(2, false)]);
+        expect(p.awaitingSheets.map((s) => s.id)).toEqual([2]);
+        expect(p.awaitingWhat).toBe('bags');
+    });
+
+    it('does not hold back a shop whose bags are done', () => {
+        expect(plan([so(1, true)]).awaitingSheetsCount).toBe(0);
+    });
+});

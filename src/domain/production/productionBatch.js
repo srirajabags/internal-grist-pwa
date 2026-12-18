@@ -2276,6 +2276,14 @@ const mergeLines = (lines) => {
 // the planner can choose to leave them until the sheets are planned.
 export const COMPONENT_TYPES = new Set(['ROLLS TO SIDEPATTY', 'ROLLS TO HANDLES']);
 
+// Pressing handles go on a bag that is already made, so a shop's pressing handle
+// job waits until that shop's bags -- or the sheets they are cut from -- are
+// produced. Not an option to switch off: the user, 18 Dec 2026, "only make
+// pressing handle job for the shops whose sheets or bags production is done".
+// `_bagDone` is set by the caller from the shop's completed jobs (BAG_JOB_TYPES).
+export const WAITS_FOR_BAGS = new Set(['ROLLS TO PRESSING HANDLES']);
+export const BAG_JOB_TYPES = new Set(['ROLLS TO DCUT', 'ROLLS TO UCUT', 'ROLLS TO SHEETS', 'ROLLS TO MODEL SHEETS']);
+
 // Sub-orders the planner has set aside by hand for this run.
 //
 // Not a shortage, not bad data, not a decision the app is entitled to make: the
@@ -2290,9 +2298,11 @@ export const buildPlan = ({ batchType, subOrders, itemCodes, inventory, override
     // Waiting on the bag: a patty or a handle whose sheets are not being made yet.
     // Cutting it now only moves fabric onto a shelf to wait for the rest of the bag,
     // and it takes roll a sheet job may want first.
-    const waiting = sheetsFirst && COMPONENT_TYPES.has(batchType)
-        ? wanted.filter((so) => !so._hasSheetsJob && !setAside.has(num(so.id)))
-        : [];
+    const waiting = WAITS_FOR_BAGS.has(batchType)
+        ? wanted.filter((so) => !so._bagDone && !setAside.has(num(so.id)))
+        : sheetsFirst && COMPONENT_TYPES.has(batchType)
+            ? wanted.filter((so) => !so._hasSheetsJob && !setAside.has(num(so.id)))
+            : [];
     const waitingIds = new Set(waiting.map((so) => num(so.id)));
     const excludedSubOrders = wanted.filter((so) => setAside.has(num(so.id)));
     const kept = wanted.filter((so) => !setAside.has(num(so.id)) && !waitingIds.has(num(so.id)));
@@ -2483,6 +2493,9 @@ export const buildPlan = ({ batchType, subOrders, itemCodes, inventory, override
         excludedCount: mergeLines(excludedSubOrders).length,
         awaitingSheets: mergeLines(waiting),
         awaitingSheetsCount: mergeLines(waiting).length,
+        // What the waiting lines are waiting for: their sheets to be planned, or
+        // (pressing handles) their bags to be made.
+        awaitingWhat: WAITS_FOR_BAGS.has(batchType) ? 'bags' : 'sheets',
         unverifiedSheet: mergeLines(unverifiedSheet),
         unverifiedSheetCount: mergeLines(unverifiedSheet).length
     };

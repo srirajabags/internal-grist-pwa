@@ -24,7 +24,7 @@ import {
     isModelNumberSheet,
     ROLL_CORE_ALLOWANCE, withCoreAllowance,
     ROLLS_PER_JOB_NOTICE,
-    bagPieceCount
+    bagPieceCount, BAG_JOB_TYPES
 } from '../domain/production/productionBatch';
 import { existingJobsSql, godownStockSql } from '../domain/production/batchPlanQueries';
 import { byRollWidth } from '../domain/production/jobOrder';
@@ -605,6 +605,19 @@ const CreateBatchModal = ({ onClose, onCreated, getHeaders, getUrl }) => {
             const hasSheetsJob = (so) => Boolean(plannedTypes.get(num(so.id))?.has(SHEETS))
                 || parseRefList(so.Factory_Production_Jobs).some((jid) => jobType.get(jid) === SHEETS);
             for (const so of subOrders) so._hasSheetsJob = hasSheetsJob(so);
+            // Whether the shop's bags (or their sheets) are produced: a completed job
+            // of a bag type, read from both sides of the reference. Pressing handles
+            // wait on this.
+            const bagJobDone = new Set(jobs
+                .filter((j) => BAG_JOB_TYPES.has(j.type) && truthy(j.completed))
+                .map((j) => num(j.id)));
+            const bagDoneSo = new Set(jobs
+                .filter((j) => bagJobDone.has(num(j.id)))
+                .flatMap((j) => parseRefList(j.subOrders).map(num)));
+            for (const so of subOrders) {
+                so._bagDone = bagDoneSo.has(num(so.id))
+                    || parseRefList(so.Factory_Production_Jobs).some((jid) => bagJobDone.has(num(jid)));
+            }
 
             // 3. Inventory item codes + available stock per physical item.
             const itemCodes = await runSql(
@@ -1405,7 +1418,9 @@ const buildCsvRows = (plans, codeNames, itemNames) => {
             ...plan.placeholderColour.map((so) => [so, 'Colour not chosen — still MATCHING COLOUR']),
             ...plan.unverifiedSheet.map((so) => [so, 'Sheet size not verified — still prefixed with #']),
             ...(plan.excluded || []).map((so) => [so, 'Left out of this batch by the planner']),
-            ...(plan.awaitingSheets || []).map((so) => [so, 'Waiting on its sheets — no sheet job planned yet']),
+            ...(plan.awaitingSheets || []).map((so) => [so, plan.awaitingWhat === 'bags'
+                ? 'Waiting on its bags — bag or sheet job not completed yet'
+                : 'Waiting on its sheets — no sheet job planned yet']),
             ...plan.unmatched.map((so) => [so, 'No matching roll width']),
             ...plan.missingGsm.map((so) => [so, 'Missing info — cannot size'])
         ];
@@ -1680,18 +1695,25 @@ const ExcludedPanel = ({ subOrders, batchType, unit, onViewForm, onPutBack }) =>
 };
 
 // Components whose bag is not being made yet.
-const AwaitingSheetsPanel = ({ subOrders, batchType, unit, onViewForm }) => {
+const AwaitingSheetsPanel = ({ subOrders, batchType, unit, onViewForm, what = 'sheets' }) => {
     if (!subOrders || subOrders.length === 0) return null;
     return (
         <div className="rounded-xl border border-sky-200 bg-sky-50 p-3">
             <p className="text-sm font-bold text-sky-900">
-                {subOrders.length} waiting on their sheets
+                {subOrders.length} waiting on their {what}
             </p>
-            <p className="text-[11px] text-sky-800 mt-0.5 mb-2">
-                No sheet job has been planned for these bags yet. A patty or a handle is only useful once
-                the bag it belongs to is being made, so cutting one now puts fabric on a shelf to wait —
-                and takes roll a sheet job may want first. Turn the option off above to plan them anyway.
-            </p>
+            {what === 'bags' ? (
+                <p className="text-[11px] text-sky-800 mt-0.5 mb-2">
+                    These shops' bags (or sheets) are not produced yet. A pressing handle job is made only
+                    once that job is completed — they will come into a pressing handle batch after that.
+                </p>
+            ) : (
+                <p className="text-[11px] text-sky-800 mt-0.5 mb-2">
+                    No sheet job has been planned for these bags yet. A patty or a handle is only useful once
+                    the bag it belongs to is being made, so cutting one now puts fabric on a shelf to wait —
+                    and takes roll a sheet job may want first. Turn the option off above to plan them anyway.
+                </p>
+            )}
             <div className="flex flex-wrap gap-1.5">
                 {subOrders.map((so) => (
                     <SubOrderPill key={so.id} so={so} batchType={batchType} unit={unit} onViewForm={onViewForm} />
@@ -1851,7 +1873,7 @@ const PlanSection = ({ batchType, plan, missingCodes = [], onViewForm, itemNames
                 )}
                 {missingCodes.length > 0 && <Stat label="Item codes missing" value={missingCodes.length} tone="red" />}
                 {plan.unverifiedSheetCount > 0 && <Stat label="Sheet size unverified" value={plan.unverifiedSheetCount} tone="red" />}
-                {plan.awaitingSheetsCount > 0 && <Stat label="Waiting on sheets" value={plan.awaitingSheetsCount} tone="sky" />}
+                {plan.awaitingSheetsCount > 0 && <Stat label={plan.awaitingWhat === 'bags' ? 'Waiting on bags' : 'Waiting on sheets'} value={plan.awaitingSheetsCount} tone="sky" />}
                 {plan.excludedCount > 0 && <Stat label="Left out" value={plan.excludedCount} tone="slate" />}
                 {plan.placeholderColourCount > 0 && <Stat label="Colour not chosen" value={plan.placeholderColourCount} tone="red" />}
                 {plan.unmatchedCount > 0 && <Stat label="No roll width" value={plan.unmatchedCount} tone="red" />}
@@ -2089,7 +2111,7 @@ const PlanSection = ({ batchType, plan, missingCodes = [], onViewForm, itemNames
                     })}
                     <MissingCodesPanel missing={missingCodes} batchType={batchType} unit={unit} onViewForm={onViewForm} />
                     <AwaitingSheetsPanel subOrders={plan.awaitingSheets} batchType={batchType}
-                        unit={unit} onViewForm={onViewForm} />
+                        unit={unit} onViewForm={onViewForm} what={plan.awaitingWhat} />
                     <ExcludedPanel subOrders={plan.excluded} batchType={batchType} unit={unit}
                         onViewForm={onViewForm}
                         onPutBack={onSetAside ? (id) => onSetAside(id, false) : null} />
