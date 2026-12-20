@@ -1738,13 +1738,17 @@ const splitByStock = (batchType, subOrders, finishedRows, rollCapacity, mode = R
 
 // Add whole rolls until the job holds a number that fills the machine.
 //
-// Only for fast-moving sizes, and only from what is actually on the shelf: this
+// For fast-moving sizes -- and every sheet size (FILL_ANY_SIZE) -- and only from
+// what is actually on the shelf: this
 // hands the floor more fabric than the order needs, on the understanding that a
 // full pass gets run and the surplus becomes stock of a size that sells. Doing it
 // for a one-off size would just park a roll in a job that has no use for it.
 //
 // Rolls are added in the same order takeRolls chose them -- oldest vintage first --
 // so filling the machine also moves the oldest fabric.
+// Types whose machine is filled for any size, not only the fast-moving ones.
+export const FILL_ANY_SIZE = new Set(['ROLLS TO SHEETS']);
+
 const fillMachineRuns = (stock, picks, perRun, source) => {
     if (!(perRun > 1) || picks.length === 0) return picks;
     const short = (perRun - (picks.length % perRun)) % perRun;
@@ -2036,7 +2040,12 @@ export const allocateStock = (attrs, subOrders, inventory, batchType, outputType
     // Two conditions, both required: the job makes something worth running the
     // machine full of, and the machine's width is known. The core allowance above
     // needs neither -- every roll has a core.
-    const perRun = subOrders.some((so) => isFastMovingSize(batchType, so))
+    //
+    // Sheets fill the machine whatever the size (user, 20 Dec 2026: "if i keep
+    // only one 14 inch roll at a time the remaining space goes waste ... we need to
+    // maximum cover the machine 64 inch width"). The rolls added all cut the same
+    // sheet size, and what the order does not need goes to the bags godown.
+    const perRun = (FILL_ANY_SIZE.has(norm(batchType)) || subOrders.some((so) => isFastMovingSize(batchType, so)))
         ? rollsPerRun(batchType, groupRollWidth(batchType, attrs))
         : 0;
     const fill = (picks) => fillMachineRuns(rolls, picks, perRun, 'roll');

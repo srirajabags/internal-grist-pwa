@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { allocateStock, groupAttrs, effectiveQty, PRIORITY_LABEL } from './productionBatch';
+import { allocateStock, groupAttrs, effectiveQty, PRIORITY_LABEL, buildPlan } from './productionBatch';
 
 // A side-patty group: every sub-order in it is cuttable from the same roll width,
 // and the strips differ only in length. This is the shape job 25-216 had.
@@ -447,5 +447,33 @@ describe('allocateStock — plain blanks answer only model-number orders', () =>
         const blankKg = res.picks.filter((p) => p.source === 'blank').reduce((t, p) => t + p.take, 0);
         expect(blankKg).toBeGreaterThan(0);
         expect(blankKg).toBeLessThanOrEqual(effectiveQty(ST, subs[0], 0.1) + 1e-6);
+    });
+});
+
+describe('sheets fill the 64" machine for any size', () => {
+    const ST = 'ROLLS TO SHEETS';
+    const sheetSo = {
+        id: 1, Model: 'STITCHING', Material: 'NON-WOVEN', Print: 'SINGLE COLOUR',
+        Quantity: 200, Quantity_Type: 'PIECES', Sheet_Size: '14x21',
+        Bag_Width: '14', Bag_Height: '20', Bag_GSM: '110',
+        Bag_Colour: '["RELIANCE GREEN"]', Roll_Material: 'NW REGULAR'
+    };
+    const roll = (itemId, kg) => stock({
+        itemId, type: 'ROLL', material: 'NW REGULAR', colour: 'RELIANCE GREEN', gsm: '110',
+        width: '14', height: null, availWeight: kg
+    });
+    const rollsOf = (inventory) => {
+        const plan = buildPlan({ batchType: ST, subOrders: [{ ...sheetSo }], itemCodes: [], inventory, overrides: {}, excluded: [] });
+        return plan.groups.flatMap((g) => g.picks || []).filter((p) => p.source === 'roll');
+    };
+
+    it('gives a 14x21 job four 14" rolls, not the one the order needs', () => {
+        const rolls = rollsOf([roll('A', 15.5), roll('B', 31.6), roll('C', 17.28), roll('D', 20), roll('E', 25)]);
+        expect(rolls.length).toBe(4);
+        expect(rolls.filter((p) => p.fillsRun).length).toBe(3);
+    });
+
+    it('runs as it is when the shelf has no more rolls of that kind', () => {
+        expect(rollsOf([roll('A', 15.5)]).length).toBe(1);
     });
 });
