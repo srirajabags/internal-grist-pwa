@@ -339,3 +339,57 @@ describe('pressing handles wait for their bags', () => {
         expect(plan([so(1, true)]).awaitingSheetsCount).toBe(0);
     });
 });
+
+// Order #116510 (Dec 2026): a 7.5" printed side patty is a 7" bottom patty, and
+// no standard bottom-patty roll (13/17/18) cuts into 7" strips. Both lines sat in
+// "no matching roll width" while a 16" pink roll of that stock (SRB-24) was on the
+// shelf. Such a strip is now cut from a roll that is actually there.
+describe('patty strips no standard roll divides into', () => {
+    const BT = 'ROLLS TO SIDEPATTY';
+    const order = (over) => stitching({
+        id: 14755, Roll_Material: 'NW VIRGIN', Bag_Colour: '["WHITE"]', Bag_GSM: '110',
+        Bag_Width: '10.5', Bag_Height: '7', Sidepatty_Colour: 'PRINTED', Sidepatty_GSM: '90',
+        Sidepatty_Width: '7.5', Handle_Colour: 'PINK', Quantity: 2500, ...over
+    });
+    const roll = (itemId, width, kg, colour = 'PINK') => ({
+        itemId, codeId: itemId, type: 'ROLL', material: 'NW REGULAR', colour,
+        gsm: '90', width: String(width), intakeAt: 1, availWeight: kg, availBundles: 0
+    });
+    const plan = (subOrders, inventory) => buildPlan({
+        batchType: BT, subOrders, itemCodes: [], inventory, overrides: {}, excluded: []
+    });
+
+    it('cuts the strip from a matching roll on the shelf instead of flagging it', () => {
+        const p = plan([order(), order({ id: 14756 })], [roll(3800, 16, 21.2), roll(3811, 13, 14.5)]);
+        expect(p.unmatched).toEqual([]);
+        expect(p.groups).toHaveLength(1);
+        expect(p.groups[0].attrs).toMatchObject({ width: '7', rollWidth: '16', colour: 'PINK', gsm: '90' });
+    });
+
+    it('prefers the roll with the least edge left over', () => {
+        // 7" strips: 14" leaves nothing, 16" leaves 2", 8" leaves 1" in 8.
+        const p = plan([order()], [roll(1, 16, 50), roll(2, 14, 5), roll(3, 8, 50)]);
+        expect(p.groups[0].attrs.rollWidth).toBe('14');
+    });
+
+    it('asks for more roll to make up for the edge it cannot use', () => {
+        const need = effectiveQty(BT, order());
+        // Enough by weight, but only 14" of every 16" becomes patty.
+        const p = plan([order()], [roll(1, 16, need * 1.1)]);
+        expect(p.groups[0].fulfilled).toHaveLength(0);
+        const q = plan([order()], [roll(1, 16, need * 1.3)]);
+        expect(q.groups[0].fulfilled).toHaveLength(1);
+    });
+
+    it('still flags the line when no roll of that colour is there', () => {
+        const p = plan([order()], [roll(1, 16, 50, 'RED')]);
+        expect(p.unmatched.map((so) => so.id)).toEqual([14755]);
+    });
+
+    it('leaves a strip a standard roll divides into on the standard roll', () => {
+        // 7" printed -> 6.5" strip -> 13" roll, whatever else is on the shelf.
+        const p = plan([order({ Sidepatty_Width: '7' })], [roll(1, 16, 50), roll(2, 13, 50)]);
+        expect(p.groups[0].attrs.rollWidth).toBe('13');
+        expect(p.groups[0].attrs.rollYield).toBeUndefined();
+    });
+});

@@ -473,6 +473,44 @@ export const pattyRollWidth = (so) => {
     return d ? exactMultipleRollWidth(d.width, d.rolls) : null;
 };
 
+// What share of a roll's width turns into patty when it is cut into strips: the
+// rest is the edge left over. 1 for a standard width, which divides exactly.
+export const pattyRollYield = (stripWidth, rollWidth) => {
+    const s = num(stripWidth), w = num(rollWidth);
+    if (!(s > 0) || !(w >= s)) return 0;
+    return (Math.floor(w / s + 1e-9) * s) / w;
+};
+
+// A patty strip no standard roll width divides into -- a 7.5" printed side patty
+// is a 7" bottom patty, and 13/17/18 all leave an edge -- is cut from a roll that
+// is actually on the shelf instead. Order #116510 (Dec 2026) sat in "no matching
+// roll width" while a 16" pink roll of exactly that stock (SRB-24) was there.
+//
+// Only rolls of the patty's own material, colour and GSM count, at least one
+// strip wide. The least edge waste wins; then the width with the most fabric
+// behind it, so the job can be filled from one width; then the wider roll. Null
+// when the shelf has no such roll: the line is still flagged.
+export const pattyShelfRollWidth = (so, inventory = []) => {
+    const d = pattyDims(so);
+    if (!d) return null;
+    const a = groupAttrs('ROLLS TO SIDEPATTY', so);
+    const wantMat = MATERIAL_MAP[norm(a.material)] || null;
+    const kgByWidth = new Map();
+    for (const r of inventory) {
+        if (norm(r.type) !== 'ROLL') continue;
+        if (wantMat && norm(r.material) !== norm(wantMat)) continue;
+        if (norm(r.colour) !== norm(a.colour) || norm(r.gsm) !== norm(a.gsm)) continue;
+        const w = num(r.width), kg = num(r.availWeight);
+        if (!(kg > 0) || !(pattyRollYield(d.width, w) > 0)) continue;
+        kgByWidth.set(w, (kgByWidth.get(w) || 0) + kg);
+    }
+    const ranked = [...kgByWidth.entries()].sort(([wa, ka], [wb, kb]) =>
+        (pattyRollYield(d.width, wb) - pattyRollYield(d.width, wa))
+        || (kb - ka)
+        || (wb - wa));
+    return ranked.length ? ranked[0][0] : null;
+};
+
 // Batch types whose sub-orders are grouped — and matched to rolls — by roll width
 // rather than by output size. One job then represents one physical roll width.
 export const ROLL_WIDTH_TYPES = new Set(['ROLLS TO SHEETS', 'ROLLS TO MODEL SHEETS', 'ROLLS TO DCUT']);
@@ -1191,7 +1229,14 @@ export const groupAttrs = (batchType, so) => {
             colour: (printed ? so.Handle_Colour : so.Sidepatty_Colour) || '',
             gsm: d ? d.gsm : (printed ? '110' : (so.Sidepatty_GSM || '')),
             width: d ? String(d.width) : '',
-            rollWidth: d ? String(exactMultipleRollWidth(d.width, d.rolls) ?? '') : ''
+            rollWidth: typeof so._rollWidth === 'number'
+                ? String(so._rollWidth)
+                : (d ? String(exactMultipleRollWidth(d.width, d.rolls) ?? '') : ''),
+            // Below 1 only for a roll off the shelf that leaves an edge: see
+            // pattyShelfRollWidth. allocateStock asks for that much more roll.
+            ...(typeof so._rollWidth === 'number' && d
+                ? { rollYield: pattyRollYield(d.width, so._rollWidth) }
+                : {})
         };
     }
     // Both handle types are fixed-spec: NW REGULAR, 90 GSM, cut 2″ × 13″ from a 2″
@@ -1939,7 +1984,10 @@ export const allocateStock = (attrs, subOrders, inventory, batchType, outputType
     // is what keeps the older weight draining rather than stranding.
     const pools = stockLists.rollPools || [stockLists.rolls];
     // On usable weight, core allowance off, as everywhere a roll is judged enough.
-    const covers = (pool) => pool.reduce((t, r) => t + r.avail, 0) / (1 + ROLL_CORE_ALLOWANCE) >= required - 1e-9;
+    // A patty cut from a roll that leaves an edge gets only this share of the
+    // roll's weight as patty; everywhere else the whole width is used.
+    const rollYield = num(attrs?.rollYield) > 0 ? Math.min(num(attrs.rollYield), 1) : 1;
+    const covers = (pool) => pool.reduce((t, r) => t + r.avail, 0) * rollYield / (1 + ROLL_CORE_ALLOWANCE) >= required - 1e-9;
     const chosenPool = pools.find(covers) || pools.find((p) => p.length > 0) || [];
     const rolls = withForcedRolls(chosenPool, forcedRolls);
     // Ready stock is size-specific; the roll it would otherwise be cut from is not.
@@ -1956,7 +2004,7 @@ export const allocateStock = (attrs, subOrders, inventory, batchType, outputType
     // filled to the last kilo of roll and left with no allowance at all: job
     // 149-1374 was planned 99.75 kg of D-cut on 100.3 kg of roll, needed about
     // 104.7, and the floor asked for a roll that was not there.
-    const usableRoll = (kg) => num(kg) / (1 + ROLL_CORE_ALLOWANCE);
+    const usableRoll = (kg) => num(kg) * rollYield / (1 + ROLL_CORE_ALLOWANCE);
     const rollsUsable = usableRoll(rollsTotal);
 
     // Which models still need the press, and so a plate and a minimum run.
@@ -2031,7 +2079,7 @@ export const allocateStock = (attrs, subOrders, inventory, batchType, outputType
     // Roll weight is asked for with the core allowance on top; the requirement
     // itself is untouched. A job still owes what it owed -- it is just given
     // enough fabric behind that figure to actually reach it.
-    const rollNeed = (kg) => withCoreAllowance(kg);
+    const rollNeed = (kg) => withCoreAllowance(kg) / rollYield;
     // Once a roll is going on the machine for a model number, it runs the model's
     // full minimum on top of whatever else the group asked the roll for.
     const rollTarget = (kg, extra = floorExtraKg) => rollNeed(kg + extra);
@@ -2343,8 +2391,10 @@ export const buildPlan = ({ batchType, subOrders, itemCodes, inventory, override
         // Side/bottom patty need a roll width that is an exact multiple of the strip
         // width; flag orders no fixed roll width can satisfy.
         if (batchType === 'ROLLS TO SIDEPATTY') {
-            if (pattyRollWidth(so) == null) { unmatched.push(so); continue; }
-            groupable.push(so);
+            if (pattyRollWidth(so) != null) { groupable.push(so); continue; }
+            const shelf = pattyShelfRollWidth(so, inventory);
+            if (shelf == null) { unmatched.push(so); continue; }
+            groupable.push({ ...so, _rollWidth: shelf });
             continue;
         }
         if (batchType === 'ROLLS TO BOTTOMPATTY SHEETS') {
