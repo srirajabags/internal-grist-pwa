@@ -152,7 +152,16 @@ export const outputBreakdown = (job, plan = null) => {
     // two sizes was then measured against both orders: 8.5 kg of D-cut against
     // 5.5 asked read as 19 kg short. The size-only total stays as a fallback for a
     // plan line that carries no type, or a type the booked code spells otherwise.
-    const typeOf = (t) => String(t ?? '').trim().toUpperCase();
+    // A model-number sheet is cut as a plain sheet -- the number is printed on it
+    // afterwards -- so the floor rightly books what came off the machine as SHEET.
+    // Job 172-1602: the plan called its 16x19 line MODEL NUMBER SHEET because the
+    // job held model orders, so the 7,810 plain sheets cut were measured against
+    // the whole 8,140 (blind to the 350 W22 sheets off the shelf), and the model
+    // row read 0 / 7,790. One article family on both sides.
+    const typeOf = (t) => {
+        const u = String(t ?? '').trim().toUpperCase();
+        return u === 'MODEL NUMBER SHEET' ? 'SHEET' : u;
+    };
     const wanted = new Map();
     const wantedByType = new Map();
     const addTo = (map, key, g) => {
