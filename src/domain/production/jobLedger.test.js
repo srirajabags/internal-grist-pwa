@@ -126,6 +126,25 @@ describe('outputBreakdown — what each size was asked for against what it made'
         expect(byType['HANDLE BAG'].short).toBe(0);
     });
 
+    it('counts plain sheets cut and model sheets off the shelf against one model line', () => {
+        // Job 172-1602: 8,140 16x19 sheets asked on a line the plan typed MODEL
+        // NUMBER SHEET; 350 W22 model sheets came off the shelf and 7,790 + 20
+        // plain sheets were cut. It read "2 short": 0 / 7,790 and 7,810 / 8,140.
+        const job = {
+            outputLines: [
+                ...stockTrip({ item: 'W22', type: 'MODEL NUMBER SHEET', code: 'MODEL NUMBER SHEET - W22 (16x19)', w: '16', h: '19', cnt: 350 }),
+                line({ item: 'P', type: 'SHEET', code: 'SHEET - NW VIRGIN - WHITE - 110GSM (16x19)', w: '16', h: '19', cnt: 7790 }),
+                line({ item: 'P', type: 'SHEET', code: 'SHEET - NW VIRGIN - WHITE - 110GSM (16x19)', w: '16', h: '19', cnt: 20, loc: 'BAGS GODOWN' })
+            ]
+        };
+        const rows = outputBreakdown(job, plan([
+            { dims: { w: 16, h: 19 }, sizeTag: '16X19', outputType: 'MODEL NUMBER SHEET', made: 8140, qty: 175 }
+        ]));
+        expect(rows.filter((r) => r.short > 0)).toEqual([]);
+        expect(rows).toHaveLength(1);
+        expect(rows[0]).toMatchObject({ type: 'SHEET', made: 7810, asked: 7790, short: 0 });
+    });
+
     it('takes the shelf draw of one article off a line another article was cut for', () => {
         // Job 145-1334: a 3,300-sheet 16x21 line met by 100 VIRGIN sheets off the
         // shelf and 3,200 REGULAR sheets cut. Measured apart, the shelf sheets read
