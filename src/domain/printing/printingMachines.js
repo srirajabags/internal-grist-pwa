@@ -163,6 +163,15 @@ export const canMakeLists = (roles = []) => roles.some((r) => r === LIST_MAKER |
 // (user, 26 Dec 2026), only whoever makes the lists or supervises.
 export const canCorrectFigures = canMakeLists;
 
+// Who brings each shop's bags or sheets, and its plate, to the press and says so;
+// and who enters misprint and wastage in the checking area after printing (user,
+// 26 Dec 2026). The collector also holds PRINTING PLATES INCHARGE, for the plates.
+export const MATERIAL_COLLECTOR = 'PRINTING MATERIAL COLLECTOR';
+export const CHECKER = 'PRINTING CHECKING';
+const roleOrSupervisor = (role) => (roles = []) => roles.some((r) => r === role || SUPERVISOR_ROLES.includes(r));
+export const canKeepMaterials = roleOrSupervisor(MATERIAL_COLLECTOR);
+export const canCheckPrinting = roleOrSupervisor(CHECKER);
+
 export const machinesFor = (roles = []) => {
     if (roles.some((r) => SUPERVISOR_ROLES.includes(r))) return MACHINE_LIST;
     const kinds = new Set(Object.entries(LEGACY_KIND)

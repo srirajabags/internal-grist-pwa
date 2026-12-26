@@ -292,6 +292,40 @@ export const collectionRows = (jobs, plates) => {
     return rows.sort((a, b) => at(rack(a), rack(b)) || at(slot(a), slot(b)) || num(a.so?.id) - num(b.so?.id));
 };
 
+// Where the collector finds each order's plate (user, 26 Dec 2026): an old one in
+// the plates godown, or a new one the office ordered from a vendor for this very
+// order -- which has reached the factory or has not (Plate_Orders says how many
+// came: "1" or "2").
+export const vendorPlatesQuery = (subOrderIds) => {
+    const ids = [...new Set((subOrderIds || []).map(num).filter(Boolean))];
+    if (!ids.length) return null;
+    return {
+        sql: `SELECT po.Sub_Order_in_Context AS so_id, po.Received_At_Factory AS came, po.Plate_Orders_Batch AS vendor_batch,
+                     pb.Batch_Date AS ordered_on, t.Name AS vendor
+              FROM Plate_Orders po
+              LEFT JOIN Plates_Order_Batches pb ON pb.id = po.Plate_Orders_Batch
+              LEFT JOIN Team t ON t.id = pb.Provider
+              WHERE po.Sub_Order_in_Context IN (${ids.map(() => '?').join(',')})`,
+        args: ids
+    };
+};
+
+export const SOURCE = { OLD: 'OLD', ARRIVED: 'NEW ARRIVED', AWAITED: 'NEW AWAITED' };
+export const SOURCE_LIST = Object.values(SOURCE);
+export const plateSource = (so, own, vendorRows) => {
+    const orders = (vendorRows || []).filter((r) => num(r.so_id) === num(so?.id));
+    const sent = orders.filter((r) => num(r.vendor_batch));
+    if (sent.length) {
+        const latest = sent.reduce((a, b) => (num(b.vendor_batch) > num(a.vendor_batch) ? b : a));
+        const came = sent.some((r) => num(r.came) > 0);
+        return { kind: came ? SOURCE.ARRIVED : SOURCE.AWAITED, vendor: latest.vendor || '', orderedOn: num(latest.ordered_on) || null };
+    }
+    // No plate on the register, none ordered, and not a repeat order: it has
+    // still to be made.
+    if (!own?.length && norm(so?.oldPlateAvailable) !== 'YES') return { kind: SOURCE.AWAITED, vendor: '', orderedOn: null };
+    return { kind: SOURCE.OLD, vendor: '', orderedOn: null };
+};
+
 // The pick list for a batch, in walking order: rack, then slot, then plate.
 // A job is one shop's orders in one colour, so its plates are those of each of
 // its orders, each taken once. Every order with no plate to pick is flagged

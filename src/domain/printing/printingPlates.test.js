@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import {
-    STATUS, isReusable, kindOfOrder, expiry, expiresOn, isExpired, rackFor, plateFits, canDo, actionProblem, plateActionBundle, designActionBundle, afterJobAction, platesForSubOrder, ordersServedBy, pickList, collectionRows, repeatCandidates, repeatShortlist, isCheckOnly, CHECKER_ACTIONS
+    STATUS, isReusable, kindOfOrder, expiry, expiresOn, isExpired, rackFor, plateFits, canDo, actionProblem, plateActionBundle, designActionBundle, afterJobAction, platesForSubOrder, ordersServedBy, pickList, collectionRows, repeatCandidates, repeatShortlist, isCheckOnly, CHECKER_ACTIONS, vendorPlatesQuery, plateSource, SOURCE
 } from './printingPlates';
 
 describe('isReusable — which plates are kept (user, 1 Nov 2026)', () => {
@@ -350,5 +350,29 @@ describe('collectionRows — a row to tick for each shop (user, 26 Dec 2026)', (
         const plates = [plate(1, 'G', 372, 10), plate(2, 'A', 278, 11)];
         const rows = collectionRows([{ id: 7, subOrders: [{ id: 12 }, { id: 10 }, { id: 11 }, { id: 13, reusedPlates: [1] }] }], plates);
         expect(rows.map((r) => [r.so.id, r.plates.map((p) => p.id)])).toEqual([[11, [2]], [10, [1]], [13, [1]], [12, []]]);
+    });
+});
+
+describe('plateSource — old plate, or new from the vendor (user, 26 Dec 2026)', () => {
+    const own = [{ id: 1 }];
+    const row = (soId, batch, came) => ({ so_id: soId, vendor_batch: batch, came, vendor: 'Vendor', ordered_on: 1766707200 });
+
+    it('is new when a plate was ordered for this order, arrived or not', () => {
+        expect(plateSource({ id: 5 }, own, [row(5, 90, '2')])).toEqual({ kind: SOURCE.ARRIVED, vendor: 'Vendor', orderedOn: 1766707200 });
+        expect(plateSource({ id: 5, oldPlateAvailable: 'YES' }, [], [row(5, 90, ''), row(5, 0, '')]).kind).toBe(SOURCE.AWAITED);
+    });
+
+    it('is old when nothing was ordered for it', () => {
+        expect(plateSource({ id: 5 }, own, [row(6, 90, '1')]).kind).toBe(SOURCE.OLD);
+        expect(plateSource({ id: 5, oldPlateAvailable: 'YES' }, [], []).kind).toBe(SOURCE.OLD);
+    });
+
+    it('is awaited when no plate exists and none was ordered', () => {
+        expect(plateSource({ id: 5, oldPlateAvailable: 'NO' }, [], []).kind).toBe(SOURCE.AWAITED);
+    });
+
+    it('asks once per order, and not at all for none', () => {
+        expect(vendorPlatesQuery([5, 5, 6]).args).toEqual([5, 6]);
+        expect(vendorPlatesQuery([])).toBeNull();
     });
 });

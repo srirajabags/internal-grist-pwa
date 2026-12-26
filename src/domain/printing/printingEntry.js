@@ -13,10 +13,17 @@
 //                                               sheets each)
 //   dark box bags            printed bags, being ready bags counted out
 //
-// each with misprint kg and wastage kg. Two presses record more, as their paper
-// lists did: the 4 colour press counts the bags and misprint bags of its
-// stitching sheets, and the 8 colour stereo its rolls used, return rolls and
-// kgs for billing.
+// Two presses record more, as their paper lists did: the 4 colour press counts
+// the bags of its stitching sheets, and the 8 colour stereo its rolls used,
+// return rolls and kgs for billing.
+//
+// Three people touch a shop's row, each once (user, 26 Dec 2026):
+//
+//   material collector   keeps its bags or sheets, and its plate, at the press
+//   operator             the printed quantity, once those are there
+//   checking area        misprint and wastage, once it is printed
+//
+// Only the list maker and supervisors can correct what was saved.
 //
 // Every box must be filled: zero is a real answer, blank is not. The figure that
 // says something was printed (bags, sheets, kgs, kgs for billing) cannot be 0.
@@ -41,11 +48,11 @@ const F = {
     wastageKg: { key: 'wastageKg', label: 'Wastage kg', column: 'Wastage_Weight_Kg_', kind: 'kg' }
 };
 
-const BAGS = [F.printedBags, F.misprintKg, F.wastageKg];
-const KGS = [F.printedKg, F.misprintKg, F.wastageKg];
-const SHEETS = [F.sheetsPrinted, F.misprintKg, F.wastageKg];
-const COUNTED_SHEETS = [F.sheetsPrinted, F.countingBags, F.misprintBags, F.misprintKg, F.wastageKg];
-const ROLLS = [F.rollsUsed, F.returnRolls, F.billingKg, F.misprintKg];
+const BAGS = [F.printedBags];
+const KGS = [F.printedKg];
+const SHEETS = [F.sheetsPrinted];
+const COUNTED_SHEETS = [F.sheetsPrinted, F.countingBags];
+const ROLLS = [F.rollsUsed, F.returnRolls, F.billingKg];
 
 const norm = (v) => String(v ?? '').trim().toUpperCase();
 
@@ -57,6 +64,11 @@ export const entryFields = (machine, so) => {
     if (model === 'STITCHING') return kind === MACHINES.FOUR ? COUNTED_SHEETS : SHEETS;
     return KGS;
 };
+
+// What the checking area enters once the shop is printed.
+export const checkFields = (machine, so) => (norm(so?.model) === 'STITCHING' && machineKind(machine) === MACHINES.FOUR
+    ? [F.misprintBags, F.misprintKg, F.wastageKg]
+    : [F.misprintKg, F.wastageKg]);
 
 // An output is one order's row; one from Nov can hold more, and goes by its first.
 const orderOf = (out) => out?.subOrders?.[0];
@@ -89,7 +101,10 @@ export const NEW_OUTPUT_COLUMNS = [
     ['Misprint_Bags', 'Int', 'Misprint bags'],
     ['Rolls_Used', 'Int', 'Rolls used'],
     ['Return_Rolls', 'Int', 'Return rolls'],
-    ['Billing_Weight_Kg_', 'Numeric', 'Kgs for billing']
+    ['Billing_Weight_Kg_', 'Numeric', 'Kgs for billing'],
+    // Said by the material collector and the checking area (user, 26 Dec 2026).
+    ['Materials_Kept', 'Bool', 'Bags/sheets kept at printing area'],
+    ['Checking_Done', 'Bool', 'Checking done']
 ];
 
 const blank = (v) => v === '' || v == null || String(v).trim() === '';
@@ -104,9 +119,9 @@ const fieldProblem = (field, raw) => {
 };
 
 // The problems with one row as typed: { [fieldKey]: text }.
-export const rowProblems = (machine, so, row) => entryFields(machine, so)
-    .map((f) => fieldProblem(f, row?.[f.key]))
-    .filter(Boolean);
+const problemsIn = (fields, row) => fields.map((f) => fieldProblem(f, row?.[f.key])).filter(Boolean);
+export const rowProblems = (machine, so, row) => problemsIn(entryFields(machine, so), row);
+export const checkProblems = (machine, so, row) => problemsIn(checkFields(machine, so), row);
 
 // One shop's figures, saved on their own, typed and worked out together. No two
 // share a column (counting bags is the 4 colour press's printed count). A figure
@@ -142,29 +157,54 @@ export const isRowSaved = (machine, out) => fieldsOf(machine, out)
     .every((f) => Number(out?.figures?.[f.column]) > 0);
 
 // A saved row's figures as typed text, for correcting it.
-export const rowFromFigures = (machine, out) => Object.fromEntries(fieldsOf(machine, out)
+const typedFrom = (fields, out) => Object.fromEntries(fields
     .map((f) => [f.key, blank(out?.figures?.[f.column]) ? '' : String(out.figures[f.column])]));
+export const rowFromFigures = (machine, out) => typedFrom(fieldsOf(machine, out), out);
+export const checkFromFigures = (machine, out) => typedFrom(checkFields(machine, orderOf(out)), out);
+
+// The operator's boxes open once the bags or sheets are at the press.
+export const canEnter = (machine, out) => Boolean(out?.materialsKept) || isRowSaved(machine, out);
+
+// The rows still waiting for their bags or sheets, over a batch's ink jobs.
+export const materialRows = (batch) => (batch?.jobs || []).filter((j) => !j.modelDesign)
+    .flatMap((job) => job.outputs.map((out) => ({ job, out })));
+export const keepMaterialActions = (outputIds) => outputIds.map((id) => ['UpdateRecord', OUTPUTS_TABLE, id, { Materials_Kept: true }]);
+
+// Batches finished before the checking area had a screen (Nov 2026) were entered
+// whole by the operator, so nothing of theirs waits to be checked.
+const CHECKING_FROM = Date.UTC(2026, 11, 1) / 1000;
+export const waitingCheck = (batch, job) => (job?.modelDesign || Number(batch?.date) < CHECKING_FROM ? []
+    : (job?.outputs || []).filter((out) => isRowSaved(batch.machine, out) && !out.checked));
+
+// One shop's misprint and wastage. The job's wastage is the sum of its shops',
+// kept in step here because the production side reads it on the job.
+export const checkActions = (machine, job, out, row) => {
+    const fields = checkFields(machine, orderOf(out));
+    const wastage = (job.outputs || []).filter((o) => o.id !== out.id && o.checked)
+        .reduce((t, o) => t + (Number(o.figures?.Wastage_Weight_Kg_) || 0), Number(row.wastageKg));
+    return [
+        ['UpdateRecord', OUTPUTS_TABLE, out.id, { ...Object.fromEntries(fields.map((f) => [f.column, Number(row[f.key])])), Checking_Done: true }],
+        ['UpdateRecord', JOBS_TABLE, job.id, { Wastage_Weight_Kg_: Math.round(wastage * 1000) / 1000 }]
+    ];
+};
 
 export const unsavedRows = (machine, job) => (job?.outputs || []).filter((out) => !isRowSaved(machine, out));
 
 // The ink job can be closed when it has rows and every one is saved.
 export const canFinish = (machine, job) => Boolean(job?.outputs?.length) && unsavedRows(machine, job).length === 0;
 
-// Closing the ink job: its wastage is the sum of the saved rows. The rows
-// themselves are not written again.
-export const finishActions = (machine, job, damaged = []) => {
-    const wastage = (job.outputs || []).reduce((t, out) => t + (Number(out.figures?.Wastage_Weight_Kg_) || 0), 0);
-    return [['UpdateRecord', JOBS_TABLE, job.id, {
-        Printing_Completed: true,
-        Wastage_Weight_Kg_: Math.round(wastage * 1000) / 1000,
-        Damaged_Plates: ['L', ...damaged.filter((id) => (job.plates || []).includes(id))]
-    }]];
-};
+// Closing the ink job. Its wastage comes from the checking area (checkActions),
+// before or after this.
+export const finishActions = (job, damaged = []) => [['UpdateRecord', JOBS_TABLE, job.id, {
+    Printing_Completed: true,
+    Damaged_Plates: ['L', ...damaged.filter((id) => (job.plates || []).includes(id))]
+}]];
 
 // What a saved row reported, read back off the output for the screen.
 export const enteredFigures = (machine, out) => [
     ...fieldsOf(machine, out),
-    ...autoFigures(machine, orderOf(out), {}).filter((f) => Number(out?.figures?.[f.column]) > 0)
+    ...autoFigures(machine, orderOf(out), {}).filter((f) => Number(out?.figures?.[f.column]) > 0),
+    ...checkFields(machine, orderOf(out)).filter((f) => out?.checked || Number(out?.figures?.[f.column]) > 0)
 ]
     .map((f) => ({ label: f.label, value: out?.figures?.[f.column] }))
     .filter((x) => x.value !== null && x.value !== undefined && x.value !== '');

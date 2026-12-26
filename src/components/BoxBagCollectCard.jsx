@@ -13,7 +13,7 @@ const fmt = (n) => Number(n || 0).toLocaleString('en-IN');
 // list presses "Collected": that books a LESS against the job, unacknowledged,
 // and the godown incharge acknowledges it -- only then does the stock go down
 // (user, 24 Dec 2026). The rules are in domain/printing/boxBagCollection.js.
-const BoxBagCollectCard = ({ batch, runSql, apply, runSteps, canRun }) => {
+const BoxBagCollectCard = ({ batch, runSql, apply, runSteps, canCollect }) => {
     const jobs = useMemo(() => batch.jobs.filter((j) => j.subOrders.some(isBoxBag)), [batch]);
     const [stock, setStock] = useState(null);
     const [entries, setEntries] = useState([]);
@@ -83,7 +83,7 @@ const BoxBagCollectCard = ({ batch, runSql, apply, runSteps, canRun }) => {
                         ))}
                         <div className="px-3 py-2 border-t border-slate-100">
                             {state.stage === 'TO COLLECT' && (
-                                <Button className="w-full" icon={Package} disabled={!ready || !canRun || busy === job.id} onClick={() => book(job, records)}>
+                                <Button className="w-full" icon={Package} disabled={!ready || !canCollect || busy === job.id} onClick={() => book(job, records)}>
                                     {busy === job.id ? 'Booking…' : 'Collected — book out of the godown'}
                                 </Button>
                             )}
