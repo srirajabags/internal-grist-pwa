@@ -279,7 +279,7 @@ export const batchesFromRows = (rows, outputRows = [], subOrders = []) => {
             id: num(r.id), customer: num(r.Customer), shop: r.customer_shop || r.Shop, city: r.customer_city,
             subOrderIds: ids, subOrders: ids.map((id) => soById.get(id)).filter(Boolean),
             printedCount: r.Printed_Count, printedKg: r.Printed_Weight_Kg_, misprintKg: r.Misprint_Weight_Kg_,
-            figures: figuresOf(r)
+            figures: figuresOf(r), materialsKept: truthy(r.Materials_Kept), checked: truthy(r.Checking_Done)
         });
     }
     // Every screen of a batch reads its rows in the list's order.

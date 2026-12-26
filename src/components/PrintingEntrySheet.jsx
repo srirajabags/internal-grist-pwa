@@ -1,11 +1,11 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { X, CheckCircle2, Loader2, Pencil, Save } from 'lucide-react';
+import { X, CheckCircle2, Clock, Loader2, Pencil, Save } from 'lucide-react';
 import RowCard from './PrintingRowCard';
 import PrintingDutyBar from './PrintingDutyBar';
 import useDesignShots from '../hooks/useDesignShots';
 import { printingSheet } from '../domain/printing/printingSheet';
-import { entryFields, autoFigures, rowPlates, rowProblems, isRowSaved, rowFromFigures, enteredFigures, unsavedRows, canFinish } from '../domain/printing/printingEntry';
+import { entryFields, autoFigures, rowPlates, rowProblems, isRowSaved, rowFromFigures, enteredFigures, unsavedRows, canFinish, canEnter, shopsInWorkOrder } from '../domain/printing/printingEntry';
 import { plateLabel } from '../domain/printing/plateSets';
 
 // The operator's screen for an ink job (user, 22 Dec 2026): the rows of the
@@ -29,7 +29,7 @@ const PrintingEntrySheet = ({ machine, job, progress, canCorrect, plates, busy, 
     // than one order, and shows its first.
     const sheet = useMemo(() => printingSheet(machine, job.outputs.flatMap((o) => o.subOrders.slice(0, 1))), [machine, job]);
     const rowBySo = new Map(sheet.rows.map((r) => [r.subOrderId, r]));
-    const outputs = [...job.outputs].sort((a, b) => (rowBySo.get(a.subOrders[0]?.id)?.no || 999) - (rowBySo.get(b.subOrders[0]?.id)?.no || 999));
+    const outputs = shopsInWorkOrder(machine, [...job.outputs].sort((a, b) => (rowBySo.get(a.subOrders[0]?.id)?.no || 999) - (rowBySo.get(b.subOrders[0]?.id)?.no || 999)));
     const { shots } = useDesignShots(sheet.rows.map((r) => r.subOrderId), runSql, getHeaders, getUrl);
 
     const draft = readDraft(job);
@@ -103,7 +103,9 @@ const PrintingEntrySheet = ({ machine, job, progress, canCorrect, plates, busy, 
                             {out.subOrders.length > 1 && (
                                 <p className="text-[11px] text-amber-700">This row holds {out.subOrders.length} orders of this shop — enter them together.</p>
                             )}
-                            {editing ? (
+                            {!canEnter(machine, out) ? (
+                                <p className="flex items-center gap-2 rounded-lg bg-amber-50 border border-amber-200 px-3 py-2 text-sm text-amber-800"><Clock size={16} className="shrink-0" /> Waiting for {so?.model === 'STITCHING' ? 'sheets' : 'bags'} to be kept at the printing area</p>
+                            ) : editing ? (
                                 <>
                                     <div className="grid grid-cols-2 gap-2 pt-1">
                                         {fields.map((f) => (

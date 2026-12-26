@@ -8,14 +8,16 @@ import Button from '../components/Button';
 import WriteFailureModal from '../components/WriteFailureModal';
 import { newJournal } from '../grist/writeJournal';
 import { choiceText } from '../grist/gristValues';
-import { machinesFor, operatorRoleFor, seesMachine, SUPERVISOR_ROLES, canMakeLists, canCorrectFigures } from '../domain/printing/printingMachines';
+import { machinesFor, operatorRoleFor, seesMachine, SUPERVISOR_ROLES, canMakeLists, canCorrectFigures, canKeepMaterials, canCheckPrinting } from '../domain/printing/printingMachines';
 import PrintingPlanPanel from '../components/PrintingPlanPanel';
 import PrintingListSheet from '../components/PrintingListSheet';
 import PrintingEntrySheet from '../components/PrintingEntrySheet';
 import PlatesToCollect from '../components/PlatesToCollect';
+import MaterialsToKeep from '../components/MaterialsToKeep';
+import PrintingCheckSheet from '../components/PrintingCheckSheet';
 import PrintingDutyBar from '../components/PrintingDutyBar';
 import BoxBagCollectCard from '../components/BoxBagCollectCard';
-import { rowActions, plateStatusActions, finishActions, isRowSaved, unsavedRows, enteredFigures, dutyProgress } from '../domain/printing/printingEntry';
+import { rowActions, plateStatusActions, finishActions, isRowSaved, unsavedRows, enteredFigures, dutyProgress, keepMaterialActions, checkActions, waitingCheck, shopsInWorkOrder, jobsInWorkOrder, batchesInWorkOrder } from '../domain/printing/printingEntry';
 import { pickList, PLATES_INCHARGE } from '../domain/printing/printingPlates';
 import {
     companyPlateRecord, companySideFields,
@@ -100,6 +102,9 @@ const PrintingJobsView = ({ onBack, getHeaders, getUrl, userRoles = [] }) => {
     const isSupervisor = userRoles.some((r) => SUPERVISOR_ROLES.includes(r));
     const makesLists = canMakeLists(userRoles);
     const isPlatesIncharge = isSupervisor || userRoles.includes(PLATES_INCHARGE);
+    const keepsMaterials = canKeepMaterials(userRoles);
+    const checksPrinting = canCheckPrinting(userRoles);
+    const seesAll = makesLists || isPlatesIncharge || keepsMaterials || checksPrinting;
     const runsMachine = (machine) => isSupervisor || userRoles.includes(operatorRoleFor(machine)) || machines.includes(machine);
 
     const runSql = async (sql, args = []) => {
@@ -200,7 +205,7 @@ const PrintingJobsView = ({ onBack, getHeaders, getUrl, userRoles = [] }) => {
                     </div>
                 )}
 
-                {!makesLists && machines.length === 0 && !isPlatesIncharge && (
+                {!seesAll && machines.length === 0 && (
                     <div className="p-3 rounded-lg bg-amber-50 text-amber-800 text-sm">
                         Your roles do not name a printing machine. Ask for the operator role of the machine you run.
                     </div>
@@ -217,6 +222,8 @@ const PrintingJobsView = ({ onBack, getHeaders, getUrl, userRoles = [] }) => {
                         canHandlePlates={isPlatesIncharge}
                         canRun={runsMachine(selected.machine)}
                         canCorrect={canCorrectFigures(userRoles)}
+                        canKeep={keepsMaterials}
+                        canCheck={checksPrinting}
                         getHeaders={getHeaders}
                         getUrl={getUrl}
                     />
@@ -244,7 +251,7 @@ const PrintingJobsView = ({ onBack, getHeaders, getUrl, userRoles = [] }) => {
                                 />
                             </div>
                         ) : (
-                            <BatchList batches={(makesLists || isPlatesIncharge) ? batches : visible} onOpen={setSelectedId} />
+                            <BatchList batches={seesAll ? batches : visible} checks={checksPrinting} onOpen={setSelectedId} />
                         )}
                     </>
                 )}
@@ -262,7 +269,7 @@ const PrintingJobsView = ({ onBack, getHeaders, getUrl, userRoles = [] }) => {
     );
 };
 
-const BatchList = ({ batches, onOpen }) => {
+const BatchList = ({ batches, checks, onOpen }) => {
     if (batches.length === 0) {
         return (
             <Card className="p-8 text-center text-slate-500">
@@ -273,9 +280,10 @@ const BatchList = ({ batches, onOpen }) => {
     }
     return (
         <div className="space-y-2">
-            {batches.map((b) => {
+            {batchesInWorkOrder(batches).map((b) => {
                 const stage = batchStage(b);
                 const done = b.jobs.filter((j) => j.completed).length;
+                const toCheck = checks ? b.jobs.reduce((n, j) => n + waitingCheck(b, j).length, 0) : 0;
                 const shops = b.jobs.reduce((n, j) => n + j.outputs.length, 0);
                 return (
                     <Card key={b.id} className="p-3 cursor-pointer hover:border-fuchsia-300" onClick={() => onOpen(b.id)}>
@@ -287,6 +295,7 @@ const BatchList = ({ batches, onOpen }) => {
                                 </div>
                                 <div className="text-[11px] text-slate-400 truncate">{b.jobs.map((j) => j.colours).join(' · ')}</div>
                             </div>
+                            {toCheck > 0 && <Pill className="text-indigo-700 bg-indigo-50 ring-indigo-200">{toCheck} TO CHECK</Pill>}
                             <Pill className={STAGE_STYLE[stage]}>{stage}</Pill>
                             <ChevronRight size={18} className="text-slate-400" />
                         </div>
@@ -301,7 +310,7 @@ const BatchList = ({ batches, onOpen }) => {
 
 // ---- one batch -------------------------------------------------------------
 
-const BatchDetail = ({ batch, runSql, apply, runSteps, canHandlePlates, canRun, canCorrect, getHeaders, getUrl }) => {
+const BatchDetail = ({ batch, runSql, apply, runSteps, canHandlePlates, canRun, canCorrect, canKeep, canCheck, getHeaders, getUrl }) => {
     const [plates, setPlates] = useState([]);
     const [showList, setShowList] = useState(false);
     const [platesError, setPlatesError] = useState(null);
@@ -310,6 +319,8 @@ const BatchDetail = ({ batch, runSql, apply, runSteps, canHandlePlates, canRun, 
     const [completingId, setCompletingId] = useState(null);
     const completing = batch.jobs.find((j) => j.id === completingId) || null;
     const [savingRow, setSavingRow] = useState(null);
+    const [checkingId, setCheckingId] = useState(null);
+    const checking = batch.jobs.find((j) => j.id === checkingId) || null;
     const stage = batchStage(batch);
     const progress = dutyProgress(batch.machine, batch);
     const inkJobs = batch.jobs.filter((j) => !j.modelDesign);
@@ -343,7 +354,8 @@ const BatchDetail = ({ batch, runSql, apply, runSteps, canHandlePlates, canRun, 
     const pickOf = (keptIds) => pickList(withOrders(batch.jobs, keptIds), plates);
     const shortOf = (keptIds) => pickOf(keptIds).short.map(({ set }) => `${set.lead.rackCode || set.lead.plateNo} · ${set.lead.shop || 'this design'}: ${set.gaps.map((g) => `${positionText(g.plate) || 'its plate'} is ${String(g.plate.status).toLowerCase()}`).join(', ')}, with no new plate made yet. Record the new plate on Printing Plates before running this design.`);
 
-    const collect = async (keptIds) => {
+    const outputsFor = (orderIds) => batch.jobs.flatMap((j) => j.outputs).filter((o) => o.subOrderIds.some((id) => orderIds.has(id))).map((o) => o.id);
+    const collect = async (keptIds, bagIds = new Set()) => {
         const pick = pickOf(keptIds);
         setBusy('collect');
         const newPlates = [];
@@ -359,9 +371,28 @@ const BatchDetail = ({ batch, runSql, apply, runSteps, canHandlePlates, canRun, 
                 sideIds.forEach((plateId, i) => newPlates.push({ ...owners[i], plateId }));
             }]);
         }
-        steps.push(['Take the plates out and mark the batch collected', () => apply([...leaveForNextList(batch.jobs, keptIds), ...collectionBundle(batch, pick.lines, newPlates)])]);
+        steps.push(['Take the plates out and mark the batch collected', () => apply([...leaveForNextList(batch.jobs, keptIds), ...collectionBundle(batch, pick.lines, newPlates), ...keepMaterialActions(outputsFor(bagIds))])]);
         const ok = await runSteps(`Collect plates for ${batch.name}`, steps);
         setBusy(null);
+        return ok;
+    };
+
+    const keepMaterials = async (outputIds) => {
+        setBusy('keep');
+        const ok = await runSteps(`Bags and sheets for ${batch.name}`, [
+            [`Mark ${plural(outputIds.length, 'shop')} kept at the printing area`, () => apply(keepMaterialActions(outputIds))]
+        ]);
+        setBusy(null);
+        return ok;
+    };
+
+    // One shop's misprint and wastage, from the checking area.
+    const saveCheck = async (job, out, row) => {
+        setSavingRow(out.id);
+        const ok = await runSteps(`Check ${out.shop || 'the shop'}`, [
+            ['Save misprint and wastage', () => apply(checkActions(batch.machine, job, out, row))]
+        ]);
+        setSavingRow(null);
         return ok;
     };
 
@@ -378,7 +409,7 @@ const BatchDetail = ({ batch, runSql, apply, runSteps, canHandlePlates, canRun, 
         const ok = await runSteps(`Complete ${job.colours}`, [
             job.modelDesign
                 ? ['Record the run, book its sheets and close the job', () => apply(runCompletionActions(job, form, Date.now() / 1000))]
-                : ['Close the job', () => apply(finishActions(batch.machine, job, form.damaged))]
+                : ['Close the job', () => apply(finishActions(job, form.damaged))]
         ]);
         setBusy(null);
         if (ok) setCompletingId(null);
@@ -432,20 +463,25 @@ const BatchDetail = ({ batch, runSql, apply, runSteps, canHandlePlates, canRun, 
             )}
 
             {/* box bags come ready from the godown: collected near the list, booked for the incharge to acknowledge */}
-            <BoxBagCollectCard batch={batch} runSql={runSql} apply={apply} runSteps={runSteps} canRun={canRun} />
+            <BoxBagCollectCard batch={batch} runSql={runSql} apply={apply} runSteps={runSteps} canCollect={canKeep} />
 
             {platesError && <p className="text-sm text-rose-600">{platesError}</p>}
 
             {/* 1. plates out */}
             {!batch.platesCollected && (
                 <PlatesToCollect key={batch.id} batch={batch} plates={plates} canHandle={canHandlePlates} busy={busy}
+                    canKeep={canKeep}
                     problemsFor={(keptIds) => collectionProblems(pickOf(keptIds).lines)} shortFor={shortOf} onCollect={collect}
                     runSql={runSql} getHeaders={getHeaders} getUrl={getUrl} />
             )}
 
+            {batch.platesCollected && !batch.platesReturned && (
+                <MaterialsToKeep key={`m${batch.id}`} batch={batch} canKeep={canKeep} busy={busy} onKeep={keepMaterials} />
+            )}
+
             {/* 2. jobs: one per ink colour, each with its shops */}
             <div className="space-y-3">
-                {batch.jobs.map((job) => (
+                {jobsInWorkOrder(batch.jobs).map((job) => (
                     <Card key={job.id} className="overflow-hidden">
                         <div className="px-3 py-2 bg-slate-50 border-b border-slate-200 flex items-center gap-2">
                             <div className="min-w-0 flex-1">
@@ -466,7 +502,7 @@ const BatchDetail = ({ batch, runSql, apply, runSteps, canHandlePlates, canRun, 
                             <JobStatus job={job} />
                         </div>
                         <div className="divide-y divide-slate-100">
-                            {job.outputs.map((out) => (
+                            {(job.modelDesign ? job.outputs : shopsInWorkOrder(batch.machine, job.outputs)).map((out) => (
                                 <div key={out.id} className={`px-3 py-2 ${!job.modelDesign && isRowSaved(batch.machine, out) ? 'bg-slate-100 opacity-50 grayscale' : ''}`}>
                                     <ShopOutput
                                         shop={out.shop || (job.modelDesign ? `${job.modelDesign} design, for ${plural(out.subOrders.length, 'order')}` : '')}
@@ -488,6 +524,13 @@ const BatchDetail = ({ batch, runSql, apply, runSteps, canHandlePlates, canRun, 
                             <div className="px-3 py-1.5 border-t border-slate-100 text-xs text-slate-500">
                                 Wastage {num(job.wastageKg).toFixed(2)} kg
                                 {job.damagedPlates.length > 0 && ` · damaged ${job.damagedPlates.map((id) => (plateById.get(id) ? plateLabel(plateById.get(id)) : id)).join(', ')}`}
+                            </div>
+                        )}
+                        {canCheck && !job.modelDesign && (waitingCheck(batch, job).length > 0 || job.outputs.some((o) => o.checked)) && (
+                            <div className="p-3 border-t border-slate-100">
+                                <Button className="w-full !bg-indigo-600 hover:!bg-indigo-700" disabled={Boolean(busy)} onClick={() => setCheckingId(job.id)} icon={CheckCircle2}>
+                                    Checking · {waitingCheck(batch, job).length} waiting, {job.outputs.filter((o) => o.checked).length} done
+                                </Button>
                             </div>
                         )}
                         {canRun && !job.completed && (
@@ -537,6 +580,12 @@ const BatchDetail = ({ batch, runSql, apply, runSteps, canHandlePlates, canRun, 
                 </Card>
             )}
 
+            {checking && (
+                <PrintingCheckSheet
+                    machine={batch.machine} job={checking} canCorrect={canCorrect} savingRow={savingRow}
+                    onClose={() => setCheckingId(null)} onSave={(out, row) => saveCheck(checking, out, row)}
+                />
+            )}
             {completing && completing.modelDesign && (
                 <RunCompleteModal
                     job={completing}
