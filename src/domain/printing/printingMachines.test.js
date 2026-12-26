@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import {
-    MACHINES, LIST_MAKER, canMakeLists, MACHINE_LIST, printingColours, printingState, colourKey, suggestedMachine,
+    MACHINES, LIST_MAKER, canMakeLists, canCorrectFigures, MACHINE_LIST, printingColours, printingState, colourKey, suggestedMachine,
     machinesFor, operatorRoleFor, machineKind, singlePress, OPERATOR_ROLES, seesMachine
 } from './printingMachines';
 
@@ -155,5 +155,13 @@ describe('canMakeLists', () => {
     });
     it('does not make the list maker a press operator', () => {
         expect(machinesFor([LIST_MAKER])).toEqual([]);
+    });
+});
+
+describe('canCorrectFigures — a saved shop is closed to the operator (user, 26 Dec 2026)', () => {
+    it('is for the list maker and supervisors only', () => {
+        expect(canCorrectFigures([operatorRoleFor('SINGLE COLOUR'), 'PRINTING PLATES INCHARGE'])).toBe(false);
+        expect(canCorrectFigures([operatorRoleFor('SINGLE COLOUR'), 'PRINTING LIST MAKER'])).toBe(true);
+        expect(canCorrectFigures(['FACTORY PRINTING'])).toBe(true);
     });
 });

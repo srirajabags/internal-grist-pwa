@@ -24,7 +24,7 @@ const clearDraft = (job) => {
     try { localStorage.removeItem(draftKey(job)); } catch { /* nothing */ }
 };
 
-const PrintingEntrySheet = ({ machine, job, progress, plates, busy, savingRow, onClose, onSaveRow, onFinish, runSql, getHeaders, getUrl }) => {
+const PrintingEntrySheet = ({ machine, job, progress, canCorrect, plates, busy, savingRow, onClose, onSaveRow, onFinish, runSql, getHeaders, getUrl }) => {
     // Rows in the list's order; an output from before 22 Dec can hold more
     // than one order, and shows its first.
     const sheet = useMemo(() => printingSheet(machine, job.outputs.flatMap((o) => o.subOrders.slice(0, 1))), [machine, job]);
@@ -43,7 +43,7 @@ const PrintingEntrySheet = ({ machine, job, progress, plates, busy, savingRow, o
     useEffect(() => { writeDraft(job, { rows, damaged: [...damaged] }); }, [key, rows, damaged]);
 
     const left = unsavedRows(machine, job).length;
-    const correcting = outputs.filter((o) => isRowSaved(machine, o) && rows[o.id]).length;
+    const correcting = canCorrect ? outputs.filter((o) => isRowSaved(machine, o) && rows[o.id]).length : 0;
     const ready = canFinish(machine, job) && correcting === 0;
 
     const set = (id, field) => (e) => setRows((prev) => ({ ...prev, [id]: { ...prev[id], [field]: e.target.value } }));
@@ -93,7 +93,7 @@ const PrintingEntrySheet = ({ machine, job, progress, plates, busy, savingRow, o
                     const so = out.subOrders[0];
                     const fields = entryFields(machine, so);
                     const isSaved = isRowSaved(machine, out);
-                    const editing = !isSaved || Boolean(rows[out.id]);
+                    const editing = !isSaved || (canCorrect && Boolean(rows[out.id]));
                     const mine = tried.has(out.id) ? rowProblems(machine, so, rows[out.id]) : [];
                     const own = rowPlates(job, out, plates);
                     const auto = autoFigures(machine, so, rows[out.id]);
@@ -161,10 +161,12 @@ const PrintingEntrySheet = ({ machine, job, progress, plates, busy, savingRow, o
                                         <b>Saved</b>{enteredFigures(machine, out).map((f) => <span key={f.label}> · {f.label} <b>{f.value}</b></span>)}
                                         {own.filter((p) => damaged.has(p.id)).map((p) => <span key={p.id}> · Plate {plateLabel(p)} <b>damaged</b></span>)}
                                     </div>
-                                    <button type="button" onClick={() => setRows((prev) => ({ ...prev, [out.id]: rowFromFigures(machine, out) }))}
-                                        className="shrink-0 flex items-center gap-1 px-2 py-2 text-xs font-semibold text-slate-700">
-                                        <Pencil size={14} /> Edit
-                                    </button>
+                                    {canCorrect && (
+                                        <button type="button" onClick={() => setRows((prev) => ({ ...prev, [out.id]: rowFromFigures(machine, out) }))}
+                                            className="shrink-0 flex items-center gap-1 px-2 py-2 text-xs font-semibold text-slate-700">
+                                            <Pencil size={14} /> Edit
+                                        </button>
+                                    )}
                                 </div>
                             )}
                         </RowCard>

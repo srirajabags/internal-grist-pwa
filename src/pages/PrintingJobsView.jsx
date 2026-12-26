@@ -8,7 +8,7 @@ import Button from '../components/Button';
 import WriteFailureModal from '../components/WriteFailureModal';
 import { newJournal } from '../grist/writeJournal';
 import { choiceText } from '../grist/gristValues';
-import { machinesFor, operatorRoleFor, seesMachine, SUPERVISOR_ROLES, canMakeLists } from '../domain/printing/printingMachines';
+import { machinesFor, operatorRoleFor, seesMachine, SUPERVISOR_ROLES, canMakeLists, canCorrectFigures } from '../domain/printing/printingMachines';
 import PrintingPlanPanel from '../components/PrintingPlanPanel';
 import PrintingListSheet from '../components/PrintingListSheet';
 import PrintingEntrySheet from '../components/PrintingEntrySheet';
@@ -216,6 +216,7 @@ const PrintingJobsView = ({ onBack, getHeaders, getUrl, userRoles = [] }) => {
                         runSteps={runSteps}
                         canHandlePlates={isPlatesIncharge}
                         canRun={runsMachine(selected.machine)}
+                        canCorrect={canCorrectFigures(userRoles)}
                         getHeaders={getHeaders}
                         getUrl={getUrl}
                     />
@@ -300,7 +301,7 @@ const BatchList = ({ batches, onOpen }) => {
 
 // ---- one batch -------------------------------------------------------------
 
-const BatchDetail = ({ batch, runSql, apply, runSteps, canHandlePlates, canRun, getHeaders, getUrl }) => {
+const BatchDetail = ({ batch, runSql, apply, runSteps, canHandlePlates, canRun, canCorrect, getHeaders, getUrl }) => {
     const [plates, setPlates] = useState([]);
     const [showList, setShowList] = useState(false);
     const [platesError, setPlatesError] = useState(null);
@@ -550,6 +551,7 @@ const BatchDetail = ({ batch, runSql, apply, runSteps, canHandlePlates, canRun, 
                     machine={batch.machine}
                     job={completing}
                     progress={progress}
+                    canCorrect={canCorrect}
                     plates={completing.plates.map((id) => plateById.get(id)).filter(Boolean)}
                     busy={busy === `complete-${completing.id}`}
                     onClose={() => setCompletingId(null)}

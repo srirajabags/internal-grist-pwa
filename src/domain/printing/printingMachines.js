@@ -159,6 +159,10 @@ export const SUPERVISOR_ROLES = ['OWNER', 'FACTORY PRINTING'];
 export const LIST_MAKER = 'PRINTING LIST MAKER';
 export const canMakeLists = (roles = []) => roles.some((r) => r === LIST_MAKER || SUPERVISOR_ROLES.includes(r));
 
+// Who may change a shop's figures once saved: not the operator who entered them
+// (user, 26 Dec 2026), only whoever makes the lists or supervises.
+export const canCorrectFigures = canMakeLists;
+
 export const machinesFor = (roles = []) => {
     if (roles.some((r) => SUPERVISOR_ROLES.includes(r))) return MACHINE_LIST;
     const kinds = new Set(Object.entries(LEGACY_KIND)
