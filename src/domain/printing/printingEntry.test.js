@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { entryFields, autoFigures, rowPlates, plateStatusActions, rowProblems, rowActions, isRowSaved, rowFromFigures, unsavedRows, canFinish, finishActions, enteredFigures, dutyProgress, checkFields, checkProblems, checkFromFigures, checkActions, waitingCheck, canEnter, materialRows, keepMaterialActions } from './printingEntry';
+import { entryFields, autoFigures, rowPlates, plateStatusActions, rowProblems, rowActions, isRowSaved, rowFromFigures, unsavedRows, canFinish, finishActions, enteredFigures, dutyProgress, checkFields, checkProblems, checkFromFigures, checkActions, waitingCheck, canEnter, materialRows, keepMaterialActions, shopsInWorkOrder, jobsInWorkOrder, batchesInWorkOrder } from './printingEntry';
 import { MACHINES, singlePress } from './printingMachines';
 
 const cloth = { material: 'NON-WOVEN', bagGsm: '80' };
@@ -204,5 +204,23 @@ describe('bags and sheets kept, then printed, then checked', () => {
             ['UpdateRecord', 'Printing_Jobs', 8, { Wastage_Weight_Kg_: 0.3 }]
         ]);
         expect(checkFromFigures(press, job.outputs[1])).toEqual({ misprintKg: '0', wastageKg: '0.2' });
+    });
+});
+
+describe('running on top, completed at the bottom (user, 26 Dec 2026)', () => {
+    const ids = (xs) => xs.map((x) => x.id);
+
+    it('puts shops ready to print first, then those waiting for bags, then saved', () => {
+        const out = (id, kg, materialsKept) => ({ id, materialsKept, subOrders: [dcut], figures: { Printed_Weight_Kg_: kg } });
+        expect(ids(shopsInWorkOrder(singlePress(1), [out(1, 9, true), out(2, 0, false), out(3, 0, true), out(4, 0, true)]))).toEqual([3, 4, 2, 1]);
+    });
+
+    it('puts the colour being printed first and finished colours last', () => {
+        expect(ids(jobsInWorkOrder([{ id: 1, started: true, completed: true }, { id: 2 }, { id: 3, started: true }]))).toEqual([3, 2, 1]);
+    });
+
+    it('puts printing batches first and closed ones last', () => {
+        const jobs = [{ started: true }];
+        expect(ids(batchesInWorkOrder([{ id: 1, platesReturned: true, jobs }, { id: 2, jobs }, { id: 3, platesCollected: true, jobs }, { id: 4, platesCollected: true, jobs: [{}] }]))).toEqual([3, 4, 2, 1]);
     });
 });

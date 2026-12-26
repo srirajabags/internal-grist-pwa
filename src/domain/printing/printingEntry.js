@@ -31,7 +31,7 @@
 // production side reads it there.
 
 import { machineKind, MACHINES } from './printingMachines.js';
-import { OUTPUTS_TABLE, JOBS_TABLE } from './printingJobs.js';
+import { OUTPUTS_TABLE, JOBS_TABLE, batchStage } from './printingJobs.js';
 import { platesForSubOrder } from './printingPlates.js';
 import { bagsFromKg, kgFromSheets, SHEETS_PER_BAG } from './printingSheet.js';
 
@@ -164,6 +164,15 @@ export const checkFromFigures = (machine, out) => typedFrom(checkFields(machine,
 
 // The operator's boxes open once the bags or sheets are at the press.
 export const canEnter = (machine, out) => Boolean(out?.materialsKept) || isRowSaved(machine, out);
+
+// What is running comes first and what is finished goes last, on every printing
+// screen (user, 26 Dec 2026); within each, the list's own order stays.
+const byRank = (rank) => (list) => [...(list || [])].sort((a, b) => rank(a) - rank(b));
+export const shopsInWorkOrder = (machine, outputs) =>
+    byRank((out) => (isRowSaved(machine, out) ? 2 : out.materialsKept ? 0 : 1))(outputs);
+export const jobsInWorkOrder = byRank((job) => (job.completed ? 2 : job.started ? 0 : 1));
+const STAGE_ORDER = ['PRINTING', 'READY', 'PLATES TO COLLECT', 'PLATES TO RETURN', 'CLOSED'];
+export const batchesInWorkOrder = byRank((batch) => STAGE_ORDER.indexOf(batchStage(batch)));
 
 // The rows still waiting for their bags or sheets, over a batch's ink jobs.
 export const materialRows = (batch) => (batch?.jobs || []).filter((j) => !j.modelDesign)

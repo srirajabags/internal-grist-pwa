@@ -17,7 +17,7 @@ import MaterialsToKeep from '../components/MaterialsToKeep';
 import PrintingCheckSheet from '../components/PrintingCheckSheet';
 import PrintingDutyBar from '../components/PrintingDutyBar';
 import BoxBagCollectCard from '../components/BoxBagCollectCard';
-import { rowActions, plateStatusActions, finishActions, isRowSaved, unsavedRows, enteredFigures, dutyProgress, keepMaterialActions, checkActions, waitingCheck } from '../domain/printing/printingEntry';
+import { rowActions, plateStatusActions, finishActions, isRowSaved, unsavedRows, enteredFigures, dutyProgress, keepMaterialActions, checkActions, waitingCheck, shopsInWorkOrder, jobsInWorkOrder, batchesInWorkOrder } from '../domain/printing/printingEntry';
 import { pickList, PLATES_INCHARGE } from '../domain/printing/printingPlates';
 import {
     companyPlateRecord, companySideFields,
@@ -280,7 +280,7 @@ const BatchList = ({ batches, checks, onOpen }) => {
     }
     return (
         <div className="space-y-2">
-            {batches.map((b) => {
+            {batchesInWorkOrder(batches).map((b) => {
                 const stage = batchStage(b);
                 const done = b.jobs.filter((j) => j.completed).length;
                 const toCheck = checks ? b.jobs.reduce((n, j) => n + waitingCheck(b, j).length, 0) : 0;
@@ -481,7 +481,7 @@ const BatchDetail = ({ batch, runSql, apply, runSteps, canHandlePlates, canRun, 
 
             {/* 2. jobs: one per ink colour, each with its shops */}
             <div className="space-y-3">
-                {batch.jobs.map((job) => (
+                {jobsInWorkOrder(batch.jobs).map((job) => (
                     <Card key={job.id} className="overflow-hidden">
                         <div className="px-3 py-2 bg-slate-50 border-b border-slate-200 flex items-center gap-2">
                             <div className="min-w-0 flex-1">
@@ -502,7 +502,7 @@ const BatchDetail = ({ batch, runSql, apply, runSteps, canHandlePlates, canRun, 
                             <JobStatus job={job} />
                         </div>
                         <div className="divide-y divide-slate-100">
-                            {job.outputs.map((out) => (
+                            {(job.modelDesign ? job.outputs : shopsInWorkOrder(batch.machine, job.outputs)).map((out) => (
                                 <div key={out.id} className={`px-3 py-2 ${!job.modelDesign && isRowSaved(batch.machine, out) ? 'bg-slate-100 opacity-50 grayscale' : ''}`}>
                                     <ShopOutput
                                         shop={out.shop || (job.modelDesign ? `${job.modelDesign} design, for ${plural(out.subOrders.length, 'order')}` : '')}
