@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { proofQuery, proofShots, isShowableProof, shotIndexFor } from './finalisationProof';
+import { proofQuery, proofShots, isShowableProof, shotIndexFor, latestShotsBySubOrder } from './finalisationProof';
 
 describe('proofQuery — the finalised-design conversations of a plate\'s orders', () => {
     it('asks only for FINALISED DESIGN, for each order once', () => {
@@ -64,5 +64,21 @@ describe('shotIndexFor — tapping an order brings up its screenshot', () => {
 
     it('says so when the order has none', () => {
         expect(shotIndexFor(shots, 4130)).toBe(-1);
+    });
+});
+
+describe('latestShotsBySubOrder — the approval beside each shop on the printing list', () => {
+    it('takes every picture of the latest approval and none of the older ones', () => {
+        // New Sri Sai 14671 was approved with three screenshots on 14 Dec.
+        const rows = [
+            { id: 1, so_id: 14671, shots: '[100]', at: 10 },
+            { id: 2, so_id: 14671, shots: '[46120,46121,46122]', at: 20 },
+            { id: 3, so_id: 14694, shots: '[45855]', at: 5 },
+            { id: 4, so_id: 14695, shots: null, at: 30 }
+        ];
+        const map = latestShotsBySubOrder(rows);
+        expect(map.get(14671)).toEqual([46120, 46121, 46122]);
+        expect(map.get(14694)).toEqual([45855]);
+        expect(map.has(14695)).toBe(false);
     });
 });

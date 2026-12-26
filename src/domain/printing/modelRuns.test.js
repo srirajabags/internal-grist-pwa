@@ -3,7 +3,8 @@ import {
     waitingRuns, ordersAwaitingRun, runSplit, runBooking, runCompletionProblems, runCompletionActions,
     runJobFields, runBatchProblem, companyPlateRecord, companySideFields, runColours, MODEL_RUN_MACHINE, runBatchFields
 } from './modelRuns.js';
-import { groupQueue, AWAITING_RUN } from './printingMachines.js';
+import { AWAITING_RUN } from './printingMachines.js';
+import { planMachines } from './machinePlan.js';
 import { pickList, ordersServedBy, COMPANY_PLATE } from './printingPlates.js';
 import { queueSql, platesQuery } from './printingJobs.js';
 
@@ -150,7 +151,7 @@ describe('ordersAwaitingRun and the queue hold', () => {
     const customerOrder = { id: 13368, customer: 5179, shop: 'MUBARAK', printingColour: '["MAGENTA"]', print: 'MODEL NUMBER' };
 
     it('holds the customer print while the run waits in the queue', () => {
-        const { machines, held } = groupQueue([customerOrder], ordersAwaitingRun([run], []));
+        const { machines, held } = planMachines([customerOrder], { awaitingRun: ordersAwaitingRun([run], []) });
         expect(machines).toEqual([]);
         expect(held).toEqual([{ so: customerOrder, state: AWAITING_RUN }]);
     });
@@ -159,8 +160,8 @@ describe('ordersAwaitingRun and the queue hold', () => {
         const making = [{ id: 7, model: 'F12', source_jobs: '[945]', sub_orders: '[13368]', completed: 0 }];
         expect(ordersAwaitingRun([], making).has(13368)).toBe(true);
         const done = [{ ...making[0], completed: 1 }];
-        const { machines } = groupQueue([customerOrder], ordersAwaitingRun([], done));
-        expect(machines.map((m) => m.machine)).toEqual(['SINGLE COLOUR']);
+        const { machines } = planMachines([customerOrder], { awaitingRun: ordersAwaitingRun([], done) });
+        expect(machines.map((m) => m.machine)).toEqual(['SINGLE COLOUR OFFSET 1']);
     });
 
     it('does not count a model run as taking its orders out of the queue', () => {
@@ -171,8 +172,8 @@ describe('ordersAwaitingRun and the queue hold', () => {
 describe('a run job', () => {
     it('is made on the multi-colour machine, named for its design, with both stock items', () => {
         const [run] = waitingRuns(job945);
-        expect(runBatchFields({ date: 1 })).toEqual({ Date: 1, Machine: 'MULTI COLOUR' });
-        expect(MODEL_RUN_MACHINE).toBe('MULTI COLOUR');
+        expect(runBatchFields({ date: 1 })).toEqual({ Date: 1, Machine: '4 COLOUR OFFSET' });
+        expect(MODEL_RUN_MACHINE).toBe('4 COLOUR OFFSET');
         expect(runJobFields(3, run)).toEqual({
             Printing_Job_Batch: 3, Printing_Colours: 'F12 DESIGN', Sub_Orders: ['L', 13368], Source_Jobs: ['L', 945],
             Model_Design: 'F12', Sheet_Size: '16x19', Run_Sheets: 1100, Order_Sheets: 440, Cut_Into: 1, Plain_Item: 5, Model_Item: 776

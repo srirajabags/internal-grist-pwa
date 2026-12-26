@@ -39,7 +39,7 @@ const firstChoice = (v) => {
 
 // The full design runs on the multi-colour machine, whatever ink the customer's
 // details are printed in afterwards.
-export const MODEL_RUN_MACHINE = MACHINES.MULTI;
+export const MODEL_RUN_MACHINE = MACHINES.FOUR;
 
 export const TXN_TABLE = 'Inventory_Transactions';
 export const PRINTING_AREA = 'PRINTING AREA';

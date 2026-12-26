@@ -1,4 +1,4 @@
-import { OPERATOR_ROLES as PRINTING_OPERATOR_ROLES } from '../domain/printing/printingMachines';
+import { OPERATOR_ROLES as PRINTING_OPERATOR_ROLES, LIST_MAKER } from '../domain/printing/printingMachines';
 
 // Centralised page access control based on Team table Roles.
 //
@@ -17,8 +17,8 @@ export const PAGE_ROLE_REQUIREMENTS = {
   telecaller: ['TELECALLER', 'SENIOR TELECALLER', 'REFERRAL ENQUIRIES'],
   design: ['DESIGN CONFIRMATION'],
   // Supervisors, the plates incharge who takes plates out and puts them back,
-  // and each machine's operator (domain/printing/printingMachines).
-  printing: ['FACTORY PRINTING', 'PRINTING PLATES INCHARGE', ...PRINTING_OPERATOR_ROLES],
+  // whoever makes the lists, and each machine's operator (domain/printing/printingMachines).
+  printing: ['FACTORY PRINTING', 'PRINTING PLATES INCHARGE', LIST_MAKER, ...PRINTING_OPERATOR_ROLES],
   // FACTORY answers Old_Plate_Available in Grist today, so it confirms old
   // plates for repeat orders here too.
   // PLATES CHECKER marks plates found or not and photographs them, nothing more.

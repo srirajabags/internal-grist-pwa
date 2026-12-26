@@ -53,6 +53,9 @@ const SUB_ORDER_COLUMNS = `
     so.Bag_Colour AS bag_colour, so.Bag_GSM AS bag_gsm,
     so.Reused_Plates AS reused_plates, so.Factory_Updated_Date AS factory_date,
     so.Order_Form_Date AS order_date,
+    so.Design_Version AS design_version, so.Old_Plate_Available AS old_plate_available,
+    so.Roll_Material AS roll_material, so.Handle_Colour AS handle_colour, so.Sidepatty_Width AS sidepatty_width,
+    o.Urgent AS urgent,
     so.Customer AS customer, c.Shop_Name AS shop, c.City AS city, o.Order_ID AS order_id`;
 
 // Sub-orders a completed production job has cut since release and no printing
@@ -84,6 +87,55 @@ export const queueSql = () => `
     WHERE taken.so_id IS NULL AND so.Status = 'UPDATED TO FACTORY'
     ORDER BY so.Factory_Updated_Date, so.id`;
 
+// The orders a printing list is made from: every sub-order the office released
+// to the factory between two factory dates (Grist Dates, inclusive), that no
+// printing job has taken yet, picked by date the way the production sheets are
+// (user, 22 Dec 2026).
+//
+// The orders of a run of production batches, the way the office makes its
+// printing lists (user, 26 Dec 2026). Its "DEC 16 TO 19" single colour sheets
+// held exactly the black and brown orders of the 19 Dec D-cut and sheet batches,
+// 16 of them with factory dates as old as 1 Dec -- so the date that counts is
+// the production batch's, not the order's.
+//
+// An order belongs to the batch that first cut it: sidepatty and handle batches
+// come later for the same bags, and a recut does not list it again. The batch
+// need not be finished; the paper lists go out while bags are still being cut.
+//
+// An order with no production batch comes back by its factory date, with no
+// production_date. Plastic covers are printed that way; a cloth order like that
+// is not cut yet, and the plan says so instead of listing it (needsProduction).
+export const CUTTING_TYPES = ['ROLLS TO DCUT', 'ROLLS TO SHEETS', 'ROLLS TO PRESSING HANDLES'];
+
+export const factoryQueueQuery = (from, to) => ({
+    sql: `
+    WITH taken AS (
+        SELECT DISTINCT CAST(je.value AS INTEGER) AS so_id
+        FROM ${JOBS_TABLE} j,
+             json_each(CASE WHEN json_valid(j.Sub_Orders) THEN j.Sub_Orders ELSE '[]' END) je
+        WHERE COALESCE(j.Model_Design, '') = ''
+    ),
+    cut AS (
+        SELECT CAST(je.value AS INTEGER) AS so_id, MIN(b.id) AS batch_id, b.Date AS batch_date
+        FROM Factory_Production_Jobs pj
+        JOIN Factory_Production_Job_Batches b ON b.id = pj.Factory_Production_Job_Batch,
+             json_each(CASE WHEN json_valid(pj.Sub_Orders) THEN pj.Sub_Orders ELSE '[]' END) je
+        WHERE b.Type IN (${CUTTING_TYPES.map((t) => `'${t}'`).join(', ')})
+        GROUP BY 1
+    )
+    SELECT ${SUB_ORDER_COLUMNS}, cut.batch_date AS production_date
+    FROM Sub_Orders so
+    LEFT JOIN taken ON taken.so_id = so.id
+    LEFT JOIN cut ON cut.so_id = so.id
+    LEFT JOIN Customers c ON c.id = so.Customer
+    LEFT JOIN Orders o ON o.id = so."Order"
+    WHERE taken.so_id IS NULL AND so.Status = 'UPDATED TO FACTORY' AND COALESCE(so.Cancelled, 0) = 0
+      AND COALESCE(cut.batch_date, so.Factory_Updated_Date) >= ?
+      AND COALESCE(cut.batch_date, so.Factory_Updated_Date) <= ?
+    ORDER BY so.Factory_Updated_Date, so.id`,
+    args: [num(from), num(to)]
+});
+
 // Open batches and the last fortnight's closed ones, with their jobs. A batch is
 // open until its plates are back. Outputs and the orders behind them are read
 // after, by id (outputsSql, subOrdersQuery).
@@ -103,19 +155,28 @@ export const treeSql = () => `
     WHERE COALESCE(b.Plates_Returned, 0) = 0 OR b.Date >= CAST(strftime('%s', 'now', '-14 days') AS INTEGER)
     ORDER BY b.Date DESC, b.id DESC, j.Printing_Colours, j.id`;
 
+// The outputs with every column they have (op.*), so the figure columns added
+// for the operator's entry (printingEntry.NEW_OUTPUT_COLUMNS) are read once
+// they exist, and the page still loads before they do.
 export const outputsQuery = (jobIds) => {
     const ids = [...new Set((jobIds || []).map(num).filter(Boolean))];
     if (!ids.length) return null;
     return {
-        sql: `SELECT op.id, op.Printing_Job AS job_id, op.Customer AS customer, c.Shop_Name AS shop, c.City AS city,
+        sql: `SELECT op.*, op.id, op.Printing_Job AS job_id, op.Customer AS customer, c.Shop_Name AS shop, c.City AS city,
                      op.Sub_Orders AS sub_orders, op.Printed_Count AS printed_count,
                      op.Printed_Weight_Kg_ AS printed_kg, op.Misprint_Weight_Kg_ AS misprint_kg
               FROM ${OUTPUTS_TABLE} op LEFT JOIN Customers c ON c.id = op.Customer
               WHERE op.Printing_Job IN (${ids.map(() => '?').join(',')})
-              ORDER BY c.Shop_Name, op.id`,
+              ORDER BY op.id`,
         args: ids
     };
 };
+
+// The figures an output holds, by Grist column, for any column the operator's
+// entry writes.
+const FIGURE_COLUMNS = ['Printed_Count', 'Printed_Weight_Kg_', 'Misprint_Weight_Kg_', 'Wastage_Weight_Kg_',
+    'Sheets_Printed', 'Misprint_Bags', 'Rolls_Used', 'Return_Rolls', 'Billing_Weight_Kg_'];
+const figuresOf = (r) => Object.fromEntries(FIGURE_COLUMNS.filter((c) => c in r).map((c) => [c, r[c]]));
 
 export const subOrdersQuery = (ids) => {
     const list = [...new Set((ids || []).map(num).filter(Boolean))];
@@ -191,7 +252,10 @@ export const subOrderFromRow = (r) => ({
     bagW: r.bag_w, bagH: r.bag_h, sheetSize: r.sheet_size, bagColour: r.bag_colour, bagGsm: r.bag_gsm,
     reusedPlates: refList(r.reused_plates), customer: num(r.customer), shop: r.shop, city: r.city,
     orderId: r.order_id, sourceJob: num(r.source_job), factoryDate: r.factory_date,
-    orderDate: r.order_date
+    orderDate: r.order_date, productionDate: r.production_date ?? null,
+    designVersion: r.design_version, oldPlateAvailable: r.old_plate_available,
+    rollMaterial: r.roll_material, handleColour: r.handle_colour, sidepattyWidth: r.sidepatty_width,
+    urgent: truthy(r.urgent)
 });
 
 // The tree: batches, their jobs, each job's shop outputs, and the orders behind
@@ -206,7 +270,8 @@ export const batchesFromRows = (rows, outputRows = [], subOrders = []) => {
         outputsByJob.get(jobId).push({
             id: num(r.id), customer: num(r.customer), shop: r.shop, city: r.city,
             subOrderIds: ids, subOrders: ids.map((id) => soById.get(id)).filter(Boolean),
-            printedCount: r.printed_count, printedKg: r.printed_kg, misprintKg: r.misprint_kg
+            printedCount: r.printed_count, printedKg: r.printed_kg, misprintKg: r.misprint_kg,
+            figures: figuresOf(r)
         });
     }
     const byId = new Map();
@@ -258,25 +323,19 @@ export const batchProblem = (machine, subOrders) => {
 export const batchFields = ({ date, machine }) => ({ Date: date, Machine: machine });
 
 // The jobs and outputs a batch is made of: one job per ink set, and inside it one
-// output per shop. Shops come in the order their names sort, so the floor reads
-// the list the way the office does.
+// output per order -- a row of the printing list, which the operator fills in
+// (user, 22 Dec 2026: the paper lists record each size on its own row). The
+// rows keep the list's order: printing colour, then size.
 export const batchPlan = (subOrders) => {
     const jobs = new Map();
     for (const so of subOrders || []) {
         const colours = colourKey(so);
-        if (!jobs.has(colours)) jobs.set(colours, { colours, subOrders: [], outputs: new Map() });
+        if (!jobs.has(colours)) jobs.set(colours, { colours, subOrders: [], outputs: [] });
         const job = jobs.get(colours);
         job.subOrders.push(so);
-        const key = num(so.customer) || `so-${so.id}`;
-        if (!job.outputs.has(key)) job.outputs.set(key, { customer: num(so.customer) || null, shop: so.shop || '', subOrders: [] });
-        job.outputs.get(key).subOrders.push(so);
+        job.outputs.push({ customer: num(so.customer) || null, shop: so.shop || '', subOrders: [so] });
     }
-    return [...jobs.values()]
-        .sort((a, b) => a.colours.localeCompare(b.colours))
-        .map((j) => ({
-            ...j,
-            outputs: [...j.outputs.values()].sort((a, b) => String(a.shop).localeCompare(String(b.shop)))
-        }));
+    return [...jobs.values()].sort((a, b) => a.colours.localeCompare(b.colours));
 };
 
 const refs = (ids) => ['L', ...ids];

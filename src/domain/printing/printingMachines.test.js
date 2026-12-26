@@ -1,10 +1,10 @@
 import { describe, it, expect } from 'vitest';
 import {
-    MACHINES, printingColours, printingState, colourKey, suggestedMachine,
-    groupQueue, machinesFor, operatorRoleFor
+    MACHINES, LIST_MAKER, canMakeLists, MACHINE_LIST, printingColours, printingState, colourKey, suggestedMachine,
+    machinesFor, operatorRoleFor, machineKind, singlePress, OPERATOR_ROLES, seesMachine
 } from './printingMachines';
 
-const so = (fields) => ({ material: 'NON-WOVEN', plate: 'PLATE', print: 'SINGLE COLOUR', ...fields });
+const so = (fields) => ({ model: 'DCUT', material: 'NON-WOVEN', plate: 'PLATE', print: 'SINGLE COLOUR', ...fields });
 
 describe('printingColours — the ink set, however Grist sent it', () => {
     it('reads SQL JSON and API lists alike, in one fixed order', () => {
@@ -17,17 +17,16 @@ describe('printingColours — the ink set, however Grist sent it', () => {
     });
 });
 
-describe('printingState — no colour is a plain bag (user, 1 Nov 2026)', () => {
-    it('sends an order with no colour straight past printing', () => {
-        // Print still says SINGLE COLOUR on orders from before colours were
-        // recorded; the colour is what decides.
-        expect(printingState(so({ printingColour: null }))).toBe('PLAIN');
-        expect(printingState(so({ printingColour: '[]' }))).toBe('PLAIN');
+describe('printingState — plain bags are skipped (user, 22 Dec 2026)', () => {
+    it('skips NO PRINT even when the office copied the bag colour into the printing colour', () => {
+        // Balaji Transports 14697: NO PRINT, printing colour IVORY. It sat on the
+        // 16 Dec single-colour paper list as "NW D CUT PLAIN"; the user says skip.
+        expect(printingState(so({ print: 'NO PRINT', printingColour: '["IVORY"]' }))).toBe('PLAIN');
     });
 
-    it('holds back an order that names a colour but says NO PRINT', () => {
-        // Five such orders since Sep 2026. Printing a plain bag cannot be undone.
-        expect(printingState(so({ print: 'NO PRINT', printingColour: '["BLACK"]' }))).toBe('CONFLICT');
+    it('skips an order with no colour', () => {
+        expect(printingState(so({ printingColour: null }))).toBe('PLAIN');
+        expect(printingState(so({ printingColour: '[]' }))).toBe('PLAIN');
     });
 
     it('prints an order with a colour', () => {
@@ -35,7 +34,7 @@ describe('printingState — no colour is a plain bag (user, 1 Nov 2026)', () => 
     });
 });
 
-describe('colourKey — what the machine is dressed with', () => {
+describe('colourKey — what the press is dressed with', () => {
     it('treats RED + BLUE and BLUE + RED as one setup', () => {
         expect(colourKey(so({ printingColour: '["RED","BLUE"]' })))
             .toBe(colourKey(so({ printingColour: '["BLUE","RED"]' })));
@@ -47,75 +46,114 @@ describe('colourKey — what the machine is dressed with', () => {
     });
 });
 
-describe('suggestedMachine — which press an order runs on', () => {
-    it('puts a stereo plate on the stereo machine whatever its colours', () => {
-        // 181 plastic two-colour stereo orders since Sep 2026: the plate decides.
-        expect(suggestedMachine(so({ plate: 'STEREO', material: 'PLASTIC', printingColour: '["RED","BLUE"]' })))
+describe('suggestedMachine — the user\'s press list (22 Dec 2026)', () => {
+    it('puts a box bag on the screen press, whatever its ink, material or plate', () => {
+        // Dark-colour box bags (Model BOX BAG, 24 Dec 2026) are ready BOPP bags.
+        // Without this rule a one-ink box bag went to a single colour offset and
+        // a stereo one to the 8 colour stereo.
+        const box = { model: 'BOX BAG', material: 'BOPP LAMINATED', printingColour: '["GOLD"]' };
+        expect(suggestedMachine(so(box))).toBe(MACHINES.SCREEN);
+        expect(suggestedMachine(so({ ...box, plate: 'STEREO' }))).toBe(MACHINES.SCREEN);
+        expect(suggestedMachine(so({ ...box, printingColour: '["RED","WHITE"]' }))).toBe(MACHINES.SCREEN);
+    });
+
+    it('puts every stereo on the 8 colour stereo, whatever its inks', () => {
+        // MHP Sweets 14740: plastic, stereo, BLACK + MAGENTA -- on the stereo list, not the double.
+        expect(suggestedMachine(so({ material: 'PLASTIC', plate: 'STEREO', printingColour: '["MAGENTA","BLACK"]' })))
             .toBe(MACHINES.STEREO);
     });
 
-    it('runs two-colour work in one pass on the two-colour machine', () => {
-        expect(suggestedMachine(so({ printingColour: '["RED","BLUE"]' }))).toBe(MACHINES.TWO);
+    it('puts u-cut plastic and biodegradable on the stereo', () => {
+        expect(suggestedMachine(so({ model: 'UCUT', material: 'BIO-DEGRADABLE', plate: 'PLATE', printingColour: '["GREEN"]' })))
+            .toBe(MACHINES.STEREO);
     });
 
-    it('counts inks for three and more', () => {
+    it('sends d-cut and handle BOPP multi to the 3 colour offset', () => {
+        // Roopa Textiles 14437 and New Sri Sai 14671: both on the 3 colour paper list.
+        const bopp = { material: 'BOPP LAMINATED', print: 'MULTI COLOUR', printingColour: '["MULTI COLOUR"]' };
+        expect(suggestedMachine(so({ ...bopp, model: 'DCUT' }))).toBe(MACHINES.THREE);
+        expect(suggestedMachine(so({ ...bopp, model: 'HANDLE' }))).toBe(MACHINES.THREE);
+    });
+
+    it('sends digital multi and stitching BOPP multi to the 4 colour offset', () => {
+        // Swathi Colours 14731: stitching, non-woven, multi -- the 4 colour list.
+        expect(suggestedMachine(so({ model: 'STITCHING', print: 'MULTI COLOUR', printingColour: '["MULTI COLOUR"]' })))
+            .toBe(MACHINES.FOUR);
+        expect(suggestedMachine(so({ model: 'STITCHING', material: 'BOPP LAMINATED', print: 'MULTI COLOUR', printingColour: '["MULTI COLOUR"]' })))
+            .toBe(MACHINES.FOUR);
+    });
+
+    it('counts inks for three and four or more', () => {
         expect(suggestedMachine(so({ printingColour: '["RED","BLUE","BLACK"]' }))).toBe(MACHINES.THREE);
-        expect(suggestedMachine(so({ printingColour: '["RED","BLUE","BLACK","GOLD"]' }))).toBe(MACHINES.MULTI);
+        expect(suggestedMachine(so({ printingColour: '["RED","BLUE","BLACK","GOLD"]' }))).toBe(MACHINES.FOUR);
     });
 
-    it('sends a full design to the multi colour machine, BOPP included', () => {
-        expect(suggestedMachine(so({ material: 'BOPP LAMINATED', print: 'MULTI COLOUR', printingColour: '["MULTI COLOUR"]' })))
-            .toBe(MACHINES.MULTI);
+    it('puts plastic plate print on the plastic single offset', () => {
+        // Showman Collections 14710: d-cut plastic plate, BLACK.
+        expect(suggestedMachine(so({ material: 'PLASTIC', printingColour: '["BLACK"]' }))).toBe(MACHINES.PLASTIC);
     });
 
-    it('splits single colour by material', () => {
-        expect(suggestedMachine(so({ printingColour: '["RED"]' }))).toBe(MACHINES.SINGLE);
-        expect(suggestedMachine(so({ material: 'PLASTIC', printingColour: '["RED"]' }))).toBe(MACHINES.PLS);
-        expect(suggestedMachine(so({ material: 'BOPP LAMINATED', printingColour: '["RED"]' }))).toBe(MACHINES.LAMINATION);
-    });
-});
-
-describe('groupQueue — batch per machine, job per ink set, output per shop (user, 5 Nov 2026)', () => {
-    const queue = [
-        so({ id: 1, printingColour: '["RED"]', customer: 7, shop: 'Zara Textiles' }),
-        so({ id: 2, printingColour: '["RED"]', customer: 8, shop: 'Anand Mens Wear' }),
-        so({ id: 9, printingColour: '["RED"]', customer: 7, shop: 'Zara Textiles' }),
-        so({ id: 3, printingColour: '["RED"]', plate: 'STEREO', customer: 7, shop: 'Zara Textiles' }),
-        so({ id: 4, printingColour: '["BLACK"]', customer: 8, shop: 'Anand Mens Wear' }),
-        so({ id: 5, printingColour: null }),
-        so({ id: 6, print: 'NO PRINT', printingColour: '["RED"]' })
-    ];
-    const { machines, held } = groupQueue(queue);
-    const single = machines.find((m) => m.machine === MACHINES.SINGLE);
-
-    it('puts the busiest machine first, and the same ink on another machine apart', () => {
-        expect(machines.map((m) => m.machine)).toEqual([MACHINES.SINGLE, MACHINES.STEREO]);
+    it('gives the double colour offset only two-ink work', () => {
+        // The 16 Dec "double colour" paper list carried Blue-only orders; the
+        // user: only double colour goes there.
+        expect(suggestedMachine(so({ printingColour: '["BLUE","ORANGE"]' }))).toBe(MACHINES.DOUBLE);
+        expect(suggestedMachine(so({ model: 'HANDLE', printingColour: '["BLUE"]' }))).toBe(MACHINES.SINGLE);
     });
 
-    it('makes one job per ink set on a machine', () => {
-        expect(single.jobs.map((j) => j.colours)).toEqual(['BLACK', 'RED']);
-    });
-
-    it('gathers each shop\'s orders into one output, shops by name', () => {
-        const red = single.jobs.find((j) => j.colours === 'RED');
-        expect(red.outputs.map((o) => [o.shop, o.subOrders.map((x) => x.id)]))
-            .toEqual([['Anand Mens Wear', [2]], ['Zara Textiles', [1, 9]]]);
-    });
-
-    it('never batches a plain or contradictory order', () => {
-        expect(held.map((h) => [h.so.id, h.state])).toEqual([[5, 'PLAIN'], [6, 'CONFLICT']]);
-        expect(machines.flatMap((m) => m.subOrders).map((x) => x.id)).not.toContain(5);
+    it('sends one ink on non-woven to the single colour offsets', () => {
+        for (const model of ['DCUT', 'HANDLE', 'STITCHING']) {
+            expect(suggestedMachine(so({ model, printingColour: '["BLACK"]' }))).toBe(MACHINES.SINGLE);
+        }
     });
 });
 
-describe('machinesFor — an operator sees their own machine', () => {
-    it('gives an operator only the machines their roles name', () => {
-        expect(machinesFor([operatorRoleFor(MACHINES.TWO)])).toEqual([MACHINES.TWO]);
+describe('the presses — nine, one operator each', () => {
+    it('lists three single colour presses and the six others', () => {
+        expect(MACHINE_LIST).toHaveLength(9);
+        expect(MACHINE_LIST.slice(0, 3)).toEqual(['SINGLE COLOUR OFFSET 1', 'SINGLE COLOUR OFFSET 2', 'SINGLE COLOUR OFFSET 3']);
+    });
+
+    it('reads a press, or a batch made in Nov, as its kind', () => {
+        expect(machineKind(singlePress(2))).toBe(MACHINES.SINGLE);
+        expect(machineKind('MULTI COLOUR')).toBe(MACHINES.FOUR);
+        expect(machineKind('PLS SINGLE COLOUR')).toBe(MACHINES.PLASTIC);
+    });
+});
+
+describe('machinesFor — an operator sees their own press', () => {
+    it('gives an operator only the press their role names', () => {
+        expect(machinesFor([operatorRoleFor(singlePress(2))])).toEqual([singlePress(2)]);
         expect(machinesFor(['ROLLS TO DCUT OPERATOR'])).toEqual([]);
     });
 
-    it('gives a supervisor every machine', () => {
-        expect(machinesFor(['FACTORY PRINTING'])).toHaveLength(7);
-        expect(machinesFor(['OWNER'])).toHaveLength(7);
+    it('keeps a Nov role working on the presses of its kind', () => {
+        // Nobody loses the page on the day the presses are renamed.
+        expect(machinesFor([operatorRoleFor('SINGLE COLOUR')])).toEqual(MACHINE_LIST.slice(0, 3));
+        expect(OPERATOR_ROLES).toContain('TWO COLOUR PRINTING OPERATOR');
+    });
+
+    it('gives a supervisor every press, and a Nov batch too', () => {
+        expect(machinesFor(['FACTORY PRINTING'])).toHaveLength(9);
+        expect(machinesFor(['OWNER'])).toHaveLength(9);
+        expect(seesMachine(['OWNER'], 'MULTI COLOUR')).toBe(true);
+        expect(seesMachine([operatorRoleFor(MACHINES.DOUBLE)], 'MULTI COLOUR')).toBe(false);
+    });
+});
+
+describe('misprint orders are not printed (user, 26 Dec 2026)', () => {
+    it('leaves one out though it names a colour and a plate', () => {
+        expect(printingState(so({ model: 'MISPRINT', printingColour: '["BLACK"]' }))).toBe('MISPRINT');
+    });
+});
+
+describe('canMakeLists', () => {
+    it('lets the list maker and supervisors, not an operator or the plates incharge', () => {
+        expect(canMakeLists([LIST_MAKER])).toBe(true);
+        expect(canMakeLists(['OWNER'])).toBe(true);
+        expect(canMakeLists(['TWO COLOUR PRINTING OPERATOR', 'PRINTING PLATES INCHARGE'])).toBe(false);
+        expect(canMakeLists()).toBe(false);
+    });
+    it('does not make the list maker a press operator', () => {
+        expect(machinesFor([LIST_MAKER])).toEqual([]);
     });
 });

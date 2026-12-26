@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import {
-    queueSql, batchesFromRows, batchStage, batchProblem, batchFields, batchPlan, jobFields, outputFields,
+    queueSql, factoryQueueQuery, subOrderFromRow, batchesFromRows, batchStage, batchProblem, batchFields, batchPlan, jobFields, outputFields,
     newDesignRecord, newSideRecords, registrationSides, collectionProblems, collectionBundle, canStart,
     completionProblems, completionActions, canReturnPlates, returnPlan, returnPlanProblems, returnBundle,
     PRINTING_RELEASED_AT
@@ -23,7 +23,27 @@ describe('queueSql — only work cut since release (user, 1 Nov 2026)', () => {
     });
 });
 
-describe('batchPlan — a batch is jobs by ink set, each with an output per shop (user, 5 Nov 2026)', () => {
+describe('factoryQueueQuery — by production batch (user, 26 Dec 2026)', () => {
+    const { sql, args } = factoryQueueQuery(10, 20);
+
+    it('picks by the batch date, and by factory date only when there is no batch', () => {
+        expect(sql).toContain('COALESCE(cut.batch_date, so.Factory_Updated_Date) >= ?');
+        expect(sql).toContain('COALESCE(cut.batch_date, so.Factory_Updated_Date) <= ?');
+        expect(args).toEqual([10, 20]);
+    });
+
+    it('takes the batch that first cut the order, not its sidepatty or handle batch', () => {
+        expect(sql).toContain('MIN(b.id)');
+        expect(sql).toContain("IN ('ROLLS TO DCUT', 'ROLLS TO SHEETS', 'ROLLS TO PRESSING HANDLES')");
+    });
+
+    it('carries the batch date onto the order', () => {
+        expect(subOrderFromRow({ id: 1, production_date: 15 }).productionDate).toBe(15);
+        expect(subOrderFromRow({ id: 1 }).productionDate).toBeNull();
+    });
+});
+
+describe('batchPlan — jobs by ink set, an output per order (user, 22 Dec 2026)', () => {
     const plan = batchPlan([
         so({ id: 1, customer: 7, shop: 'Zara Textiles', sourceJob: 300 }),
         so({ id: 2, customer: 8, shop: 'Anand Mens Wear', sourceJob: 301 }),
@@ -35,10 +55,11 @@ describe('batchPlan — a batch is jobs by ink set, each with an output per shop
         expect(plan.map((j) => j.colours)).toEqual(['BLUE + RED', 'RED']);
     });
 
-    it('gathers a shop\'s orders in a job into one output', () => {
+    it('gives every order its own row, as the paper lists record each size', () => {
+        // Was one output per shop (Nov); the operator now enters figures per row.
         const red = plan.find((j) => j.colours === 'RED');
         expect(red.outputs.map((o) => [o.shop, o.subOrders.map((x) => x.id)]))
-            .toEqual([['Anand Mens Wear', [2]], ['Zara Textiles', [1, 3]]]);
+            .toEqual([['Zara Textiles', [1]], ['Anand Mens Wear', [2]], ['Zara Textiles', [3]]]);
     });
 
     it('writes the job with all its orders and the production jobs they came from, once each', () => {
@@ -46,7 +67,7 @@ describe('batchPlan — a batch is jobs by ink set, each with an output per shop
         expect(jobFields(9, red)).toEqual({
             Printing_Job_Batch: 9, Printing_Colours: 'RED', Sub_Orders: ['L', 1, 2, 3], Source_Jobs: ['L', 300, 301]
         });
-        expect(outputFields(40, red.outputs[1])).toEqual({ Printing_Job: 40, Customer: 7, Sub_Orders: ['L', 1, 3] });
+        expect(outputFields(40, red.outputs[2])).toEqual({ Printing_Job: 40, Customer: 7, Sub_Orders: ['L', 3] });
     });
 
     it('needs a machine and at least one order; the batch row holds just day and machine', () => {

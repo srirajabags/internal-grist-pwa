@@ -71,3 +71,22 @@ export const isShowableProof = ({ fileName = '', fileSize = 0 } = {}) => {
     const m = /\.([a-z0-9]{2,5})$/i.exec(String(fileName));
     return !m || SHOWABLE.includes(m[1].toLowerCase());
 };
+
+// For the printing list: each sub-order's approval, as the screenshots of its
+// latest FINALISED DESIGN conversation (user, 22 Dec 2026: "screenshots of
+// design ok beside the shopname"). An earlier approval is an older design --
+// the customer changed their mind after it -- so only the latest one is shown,
+// but every picture in it, since a multi-colour approval often comes as three.
+export const latestShotsBySubOrder = (rows) => {
+    const best = new Map();
+    for (const r of rows || []) {
+        const so = num(r.so_id);
+        const shots = ids(r.shots);
+        if (!so || !shots.length) continue;
+        const prev = best.get(so);
+        if (!prev || num(r.at) > num(prev.at) || (num(r.at) === num(prev.at) && num(r.id) > num(prev.id))) {
+            best.set(so, { at: r.at, id: r.id, shots });
+        }
+    }
+    return new Map([...best].map(([so, v]) => [so, v.shots]));
+};

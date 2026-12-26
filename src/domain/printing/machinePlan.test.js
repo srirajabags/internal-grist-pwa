@@ -1,0 +1,118 @@
+import { describe, it, expect } from 'vitest';
+import { planMachines, shareInks, pressCount, movedTo, chosenPresses } from './machinePlan';
+import { MACHINES, singlePress } from './printingMachines';
+
+// Pieces orders, so each one's work is plain: qty x 1.1 bags.
+const so = (id, ink, fields = {}) => ({
+    id, model: 'STITCHING', material: 'NON-WOVEN', plate: 'PLATE', print: 'SINGLE COLOUR',
+    qty: 1000, qtyType: 'PIECES', bagW: '14', bagH: '18', sheetSize: '14x19',
+    printingColour: JSON.stringify(Array.isArray(ink) ? ink : [ink]), customer: id, shop: `Shop ${id}`, ...fields
+});
+
+const machinesOf = (plan) => Object.fromEntries(plan.machines.map((m) => [m.machine, m.subOrders.map((x) => x.id)]));
+
+describe('pressCount — the single colour presses running today (user, 22 Dec 2026)', () => {
+    it('is one to three', () => {
+        expect(pressCount(0)).toBe(1);
+        expect(pressCount('2')).toBe(2);
+        expect(pressCount(5)).toBe(3);
+    });
+});
+
+describe('shareInks — an ink set stays on one press, the work is balanced', () => {
+    it('gives the biggest ink first to the emptiest press', () => {
+        const groups = [{ colours: 'RED', load: 300 }, { colours: 'BLACK', load: 1000 }, { colours: 'BLUE', load: 800 }];
+        const { assigned, load } = shareInks(groups, ['P1', 'P2']);
+        expect(Object.fromEntries(assigned)).toEqual({ BLACK: 'P1', BLUE: 'P2', RED: 'P2' });
+        expect(load).toEqual({ P1: 1000, P2: 1100 });
+    });
+
+    it('counts work already moved onto a press by hand', () => {
+        const { assigned } = shareInks([{ colours: 'RED', load: 100 }], ['P1', 'P2'], { P1: 500 });
+        expect(assigned.get('RED')).toBe('P2');
+    });
+});
+
+describe('planMachines — one batch per press', () => {
+    it('shares single colour by ink across the presses running', () => {
+        const plan = planMachines([so(1, 'BLACK'), so(2, 'BLACK'), so(3, 'BLUE'), so(4, 'RED', { qty: 100 })], { singlePresses: 2 });
+        // BLACK 2,200 bags to press 1; BLUE 1,100 then RED 110 to press 2.
+        expect(machinesOf(plan)).toEqual({ [singlePress(1)]: [1, 2], [singlePress(2)]: [3, 4] });
+        expect(plan.machines[0].jobs.map((j) => j.colours)).toEqual(['BLACK']);
+    });
+
+    it('puts all single colour on press 1 when only one runs', () => {
+        const plan = planMachines([so(1, 'BLACK'), so(3, 'BLUE')], { singlePresses: 1 });
+        expect(machinesOf(plan)).toEqual({ [singlePress(1)]: [1, 3] });
+    });
+
+    it('moves a shop, or one order, to the press the person chose', () => {
+        const queue = [so(1, 'BLUE'), so(2, 'BLUE', { customer: 1 }), so(3, ['BLUE', 'RED'])];
+        const plan = planMachines(queue, {
+            singlePresses: 1,
+            overrides: { shops: { 1: MACHINES.DOUBLE }, orders: { 3: singlePress(1) } }
+        });
+        expect(machinesOf(plan)).toEqual({ [singlePress(1)]: [3], [MACHINES.DOUBLE]: [1, 2] });
+        expect(plan.machines.find((m) => m.machine === MACHINES.DOUBLE).moved).toBe(2);
+    });
+
+    it('lets an order\'s own move win over its shop\'s', () => {
+        expect(movedTo({ id: 2, customer: 1 }, { shops: { 1: 'A' }, orders: { 2: 'B' } })).toBe('B');
+    });
+
+    it('shares out an order moved to a single press that is not running today', () => {
+        const plan = planMachines([so(1, 'BLACK')], { singlePresses: 1, overrides: { orders: { 1: singlePress(3) } } });
+        expect(machinesOf(plan)).toEqual({ [singlePress(1)]: [1] });
+    });
+
+    it('leaves plain bags out and holds orders waiting for their model run', () => {
+        const plan = planMachines(
+            [so(1, 'BLACK'), so(2, 'IVORY', { print: 'NO PRINT' }), so(3, 'BLACK')],
+            { awaitingRun: new Set([3]) }
+        );
+        expect(machinesOf(plan)).toEqual({ [singlePress(1)]: [1] });
+        expect(plan.held.map((h) => [h.so.id, h.state])).toEqual([[2, 'PLAIN'], [3, 'AWAITING RUN']]);
+    });
+
+    it('lists presses in floor order', () => {
+        const plan = planMachines([
+            so(1, 'BLACK', { material: 'PLASTIC', plate: 'STEREO', model: 'DCUT', qtyType: 'WEIGHT (KG)', qty: 10 }),
+            so(2, ['RED', 'BLUE']),
+            so(3, 'BLACK')
+        ]);
+        expect(plan.machines.map((m) => m.machine)).toEqual([singlePress(1), MACHINES.DOUBLE, MACHINES.STEREO]);
+    });
+});
+
+// One button made every press's batch, so a press not printing that day had its
+// orders locked into a batch all the same (user, 25 Dec 2026).
+describe('chosenPresses — only the lists the person picks', () => {
+    const plan = planMachines([so(1, 'BLACK'), so(2, ['RED', 'BLUE'])]);
+    it('makes the ticked press and leaves the others', () => {
+        expect(chosenPresses(plan, new Set([MACHINES.DOUBLE])).map((g) => g.subOrders.map((x) => x.id))).toEqual([[2]]);
+    });
+    it('makes nothing until a press is ticked, and ignores one with no orders today', () => {
+        expect(chosenPresses(plan, new Set())).toEqual([]);
+        expect(chosenPresses(plan, undefined)).toEqual([]);
+        expect(chosenPresses(plan, new Set([MACHINES.STEREO]))).toEqual([]);
+    });
+});
+
+describe('byProduction — the lists follow the production batches (user, 26 Dec 2026)', () => {
+    const cut = so(1, 'BLACK', { productionDate: 1797638400 });
+    const uncut = so(2, 'BLACK', { productionDate: null }); // Hosa Bengaluru 14805: no job on 26 Dec
+    const cover = so(3, 'BLACK', { material: 'PLASTIC', model: 'DCUT', productionDate: null });
+    const boxBag = so(4, 'BLACK', { model: 'BOX BAG', productionDate: null });
+
+    it('holds a cloth order that is not cut yet, and says so', () => {
+        const plan = planMachines([cut, uncut], { byProduction: true });
+        expect(machinesOf(plan)).toEqual({ [singlePress(1)]: [1] });
+        expect(plan.held.map((h) => [h.so.id, h.state])).toEqual([[2, 'NOT IN PRODUCTION']]);
+    });
+
+    it('lists plastic covers and dark box bags, which never have a production batch', () => {
+        const plan = planMachines([cover, boxBag], { byProduction: true });
+        expect(machinesOf(plan)).toEqual({ [MACHINES.PLASTIC]: [3], [MACHINES.SCREEN]: [4] });
+        expect(plan.held).toEqual([]);
+    });
+});

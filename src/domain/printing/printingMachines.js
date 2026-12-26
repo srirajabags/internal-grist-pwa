@@ -1,42 +1,81 @@
-// Which printing machine a sub-order runs on, and how the queue falls into
-// batches.
+// Which printing machine a sub-order runs on.
 //
-// A printing batch is one machine type dressed with one set of inks: the
-// operator loads the colours once and runs every order in the batch. So the
-// batch key is the machine and the colour set together -- two RED orders on the
-// single-colour machine share a batch, a RED one on the stereo machine does not.
+// The presses on the floor and what each prints (user, 22 Dec 2026):
 //
-// The machines on the floor (Nov 2026):
+//   SINGLE COLOUR OFFSET ×3   d-cut, handle and stitching, single colour
+//   DOUBLE COLOUR OFFSET      d-cut, handle and stitching, double colour -- only
+//                             double colour; anything else goes there by hand
+//   4 COLOUR OFFSET           digital multi, BOPP multi, laminated multi
+//   3 COLOUR OFFSET           handle and d-cut BOPP multi, or three inks
+//   PLASTIC SINGLE OFFSET     d-cut plastic plate print
+//   8 COLOUR STEREO           plastic stereos, rafia, u-cut plastic and
+//                             biodegradable
+//   SCREEN PRINT              dark-colour box bags
 //
-//   2 single colour, 1 single colour lamination, 1 two colour, 1 three colour,
-//   1 multi colour, 1 "pls" single colour, 1 stereo
+// Every press has its own operator, so a batch is one press -- the three
+// single-colour presses are three batches (user, 22 Dec 2026). The routing below
+// names the kind of press; which of the single-colour presses takes an ink is
+// decided when the day's batches are made (machinePlan.js), from how many are
+// running.
 //
-// Two-colour work runs in one pass on the two-colour machine, so a RED + BLUE
+// Two-colour work runs in one pass on the two-colour press, so a RED + BLUE
 // order is one job in one batch, never a RED pass and a BLUE pass.
 //
 // The machine is a suggestion: it is worked out from the order here, shown when
-// the batch is made, and stored on the batch, so the person making it can
-// override a guess and a later change to these rules cannot move work already
-// planned.
+// the batch is made, and stored on the batch, so the person making it can move
+// an order or a shop to another press, and a later change to these rules cannot
+// move work already planned.
 
 import { parseChoiceList } from '../../grist/gristValues.js';
 
 export const MACHINES = {
-    SINGLE: 'SINGLE COLOUR',
-    LAMINATION: 'SINGLE COLOUR LAMINATION',
-    TWO: 'TWO COLOUR',
-    THREE: 'THREE COLOUR',
-    MULTI: 'MULTI COLOUR',
-    PLS: 'PLS SINGLE COLOUR',
-    STEREO: 'STEREO'
+    SINGLE: 'SINGLE COLOUR OFFSET',
+    DOUBLE: 'DOUBLE COLOUR OFFSET',
+    THREE: '3 COLOUR OFFSET',
+    FOUR: '4 COLOUR OFFSET',
+    PLASTIC: 'PLASTIC SINGLE OFFSET',
+    STEREO: '8 COLOUR STEREO',
+    SCREEN: 'SCREEN PRINT'
 };
 
-export const MACHINE_LIST = Object.values(MACHINES);
+// Three single-colour presses, each its own batch and operator.
+export const SINGLE_PRESSES = 3;
+export const singlePress = (n) => `${MACHINES.SINGLE} ${n}`;
+const SINGLE_LIST = Array.from({ length: SINGLE_PRESSES }, (_, i) => singlePress(i + 1));
 
-// The Team role that runs each machine. Spaces, not underscores, like every
-// other role on the Team table.
+// Every press a batch can name, in the order the floor lists them.
+export const MACHINE_LIST = [
+    ...SINGLE_LIST, MACHINES.DOUBLE, MACHINES.THREE, MACHINES.FOUR,
+    MACHINES.PLASTIC, MACHINES.STEREO, MACHINES.SCREEN
+];
+
+// The kind of press a batch's machine is: SINGLE COLOUR OFFSET 2 is a single
+// colour offset. The kind decides the list's columns.
+export const machineKind = (machine) => {
+    const m = norm(machine);
+    if (SINGLE_LIST.includes(m) || m === MACHINES.SINGLE) return MACHINES.SINGLE;
+    return LEGACY_KIND[m] || m;
+};
+
+// Batches made before 22 Dec 2026 name the machines as first guessed in Nov.
+// They keep their names; this says what they are now.
+export const LEGACY_KIND = {
+    'SINGLE COLOUR': MACHINES.SINGLE,
+    'SINGLE COLOUR LAMINATION': MACHINES.SINGLE,
+    'TWO COLOUR': MACHINES.DOUBLE,
+    'THREE COLOUR': MACHINES.THREE,
+    'MULTI COLOUR': MACHINES.FOUR,
+    'PLS SINGLE COLOUR': MACHINES.PLASTIC,
+    STEREO: MACHINES.STEREO
+};
+
+// The Team role that runs each press. Spaces, not underscores, like every
+// other role on the Team table. The Nov roles still open the page.
 export const operatorRoleFor = (machine) => `${machine} PRINTING OPERATOR`;
-export const OPERATOR_ROLES = MACHINE_LIST.map(operatorRoleFor);
+export const OPERATOR_ROLES = [
+    ...MACHINE_LIST.map(operatorRoleFor),
+    ...Object.keys(LEGACY_KIND).map(operatorRoleFor)
+];
 
 export const MULTI_COLOUR = 'MULTI COLOUR';
 
@@ -50,98 +89,94 @@ export const printingColours = (so) => [...new Set(parseChoiceList(so?.printingC
 
 // Whether an order gets a printing job at all.
 //
-// The printing colour is the authority: an order with no colour is a plain bag
-// and goes straight to the packing area. Print says the same thing in other
-// words, and where the two disagree -- a colour on a NO PRINT order -- the order
-// is held back rather than guessed at, because printing a plain bag cannot be
-// undone.
+// An order that says NO PRINT is a plain bag and is skipped (user, 22 Dec 2026),
+// whatever its colour says -- the office copies the bag colour into the printing
+// colour on many of them (Balaji 14697: NO PRINT, printing colour IVORY). An
+// order with no colour at all is plain too.
+//
+// A MISPRINT order is met from bags already printed wrongly, so it has nothing
+// to print, though it names a colour and a plate like any other (user,
+// 26 Dec 2026: "misprint not related to print").
 export const printingState = (so) => {
-    const colours = printingColours(so);
-    const noPrint = norm(so?.print) === 'NO PRINT';
-    if (colours.length === 0) return 'PLAIN';
-    if (noPrint) return 'CONFLICT';
+    if (norm(so?.model) === 'MISPRINT') return 'MISPRINT';
+    if (norm(so?.print) === 'NO PRINT') return 'PLAIN';
+    if (printingColours(so).length === 0) return 'PLAIN';
     return 'PRINT';
 };
 
-// The colour set as a batch reads it. Anything naming MULTI COLOUR is the multi
-// colour machine's work whatever else is listed, and those orders share one
-// batch: the machine prints a full design, not a chosen ink.
-export const colourKey = (so) => {
-    const colours = printingColours(so);
-    if (colours.includes(MULTI_COLOUR) || norm(so?.print) === MULTI_COLOUR) return MULTI_COLOUR;
-    return colours.join(' + ');
-};
+// The colour set as a batch reads it. Anything naming MULTI COLOUR is a full
+// design, and those orders share one job: the press prints a design, not a
+// chosen ink.
+export const isFullDesign = (so) => printingColours(so).includes(MULTI_COLOUR) || norm(so?.print) === MULTI_COLOUR;
 
-// The machine an order runs on.
+export const colourKey = (so) => (isFullDesign(so) ? MULTI_COLOUR : printingColours(so).join(' + '));
+
+const LAMINATED = 'BOPP LAMINATED';
+const PLASTIC_LIKE = ['PLASTIC', 'BIO-DEGRADABLE'];
+
+// Whether production has to cut an order before it can be printed. Cloth bags
+// always; plastic covers and rafia come ready, and dark box bags are printed on
+// bags already in stock, so none of those ever gets a production job (Grist,
+// 1-19 Dec 2026: 0 of 292 plastic orders had one, 377 of 382 others did).
+export const needsProduction = (so) => ![...PLASTIC_LIKE, 'RAFIA'].includes(norm(so?.material)) && norm(so?.model) !== 'BOX BAG';
+export const NOT_IN_PRODUCTION = 'NOT IN PRODUCTION';
+
+// The kind of press an order runs on.
 //
-// A stereo plate only fits the stereo machine, so that comes first. A full
-// design goes to the multi colour machine. Otherwise the number of inks decides,
-// with two material exceptions to single colour: laminated (BOPP) fabric on the
-// lamination machine and plastic covers on the "pls" machine.
+//   box bag                           screen print -- ready dark-colour bags
+//   stereo plate, u-cut, rafia        8 colour stereo -- a stereo fits nothing else
+//   full design, d-cut/handle BOPP    3 colour offset
+//   full design, anything else        4 colour offset (digital, stitching BOPP)
+//   three inks / four or more         3 / 4 colour offset
+//   plastic, plate print              plastic single offset
+//   two inks                          double colour offset
+//   one ink                           single colour offset
 export const suggestedMachine = (so) => {
-    if (norm(so?.plate) === 'STEREO') return MACHINES.STEREO;
-    if (colourKey(so) === MULTI_COLOUR) return MACHINES.MULTI;
-    const n = printingColours(so).length;
-    if (n >= 4) return MACHINES.MULTI;
-    if (n === 3) return MACHINES.THREE;
-    if (n === 2) return MACHINES.TWO;
+    const model = norm(so?.model);
     const material = norm(so?.material);
-    if (material === 'BOPP LAMINATED') return MACHINES.LAMINATION;
-    if (material === 'PLASTIC') return MACHINES.PLS;
+    // Dark-colour box bags are ready bags printed on the screen press, whatever
+    // their ink count or plate (Model BOX BAG, Grist 24 Dec 2026).
+    if (model === 'BOX BAG') return MACHINES.SCREEN;
+    if (norm(so?.plate) === 'STEREO' || model === 'UCUT' || material === 'RAFIA') return MACHINES.STEREO;
+    if (isFullDesign(so)) {
+        return material === LAMINATED && ['DCUT', 'HANDLE'].includes(model) ? MACHINES.THREE : MACHINES.FOUR;
+    }
+    const n = printingColours(so).length;
+    if (n >= 4) return MACHINES.FOUR;
+    if (n === 3) return MACHINES.THREE;
+    if (PLASTIC_LIKE.includes(material)) return MACHINES.PLASTIC;
+    if (n === 2) return MACHINES.DOUBLE;
     return MACHINES.SINGLE;
 };
 
-// The queue as batches-to-be, in the three levels a batch is made of: machine,
-// then ink set (a job), then shop (an output within the job). The busiest
-// machine comes first, its ink sets and shops in name order. Orders that are
-// plain or contradict themselves are returned apart, never grouped.
-//
-// `awaitingRun` holds the model-number orders whose model design is not printed
-// yet (modelRuns.ordersAwaitingRun): the customer's details go onto the printed
-// sheet, so there is nothing to print them on until the run is done.
-export const AWAITING_RUN = 'AWAITING RUN';
-
-export const groupQueue = (subOrders, awaitingRun = new Set()) => {
-    const machines = new Map();
-    const held = [];
-    for (const so of subOrders || []) {
-        const state = printingState(so);
-        if (state !== 'PRINT') {
-            held.push({ so, state });
-            continue;
-        }
-        if (awaitingRun.has(Number(so.id))) {
-            held.push({ so, state: AWAITING_RUN });
-            continue;
-        }
-        const machine = suggestedMachine(so);
-        const colours = colourKey(so);
-        if (!machines.has(machine)) machines.set(machine, { machine, subOrders: [], jobs: new Map() });
-        const m = machines.get(machine);
-        m.subOrders.push(so);
-        if (!m.jobs.has(colours)) m.jobs.set(colours, { colours, subOrders: [], outputs: new Map() });
-        const job = m.jobs.get(colours);
-        job.subOrders.push(so);
-        const shopKey = so.customer || `so-${so.id}`;
-        if (!job.outputs.has(shopKey)) job.outputs.set(shopKey, { customer: so.customer || null, shop: so.shop || '', city: so.city || '', subOrders: [] });
-        job.outputs.get(shopKey).subOrders.push(so);
-    }
-    const byName = (key) => (a, b) => String(a[key]).localeCompare(String(b[key]));
-    const list = [...machines.values()]
-        .map((m) => ({
-            ...m,
-            jobs: [...m.jobs.values()].sort(byName('colours'))
-                .map((j) => ({ ...j, outputs: [...j.outputs.values()].sort(byName('shop')) }))
-        }))
-        .sort((a, b) => b.subOrders.length - a.subOrders.length || a.machine.localeCompare(b.machine));
-    return { machines: list, held };
-};
-
-// Which batches an operator sees: the ones for the machines their roles name.
-// Supervisors (FACTORY PRINTING, OWNER) see every machine.
+// Which batches an operator sees: the ones for the presses their roles name.
+// Supervisors (FACTORY PRINTING, OWNER) see every press. A Nov role sees the
+// presses of its kind.
 export const SUPERVISOR_ROLES = ['OWNER', 'FACTORY PRINTING'];
+
+// Who makes the day's lists: Sudhakar, who is not a doc owner (user,
+// 26 Dec 2026). The role makes batches; it does not run a press.
+export const LIST_MAKER = 'PRINTING LIST MAKER';
+export const canMakeLists = (roles = []) => roles.some((r) => r === LIST_MAKER || SUPERVISOR_ROLES.includes(r));
 
 export const machinesFor = (roles = []) => {
     if (roles.some((r) => SUPERVISOR_ROLES.includes(r))) return MACHINE_LIST;
-    return MACHINE_LIST.filter((m) => roles.includes(operatorRoleFor(m)));
+    const kinds = new Set(Object.entries(LEGACY_KIND)
+        .filter(([old]) => roles.includes(operatorRoleFor(old)))
+        .map(([, kind]) => kind));
+    return MACHINE_LIST.filter((m) => roles.includes(operatorRoleFor(m)) || kinds.has(machineKind(m)));
 };
+
+// Whether a batch's machine is one the roles may see -- a Nov batch names its
+// machine the old way.
+export const seesMachine = (roles, machine) => {
+    const list = machinesFor(roles);
+    if (list.includes(machine)) return true;
+    if (roles.some((r) => SUPERVISOR_ROLES.includes(r))) return true;
+    return roles.includes(operatorRoleFor(machine));
+};
+
+// Model-number orders whose model design is not printed yet are held back
+// (modelRuns.ordersAwaitingRun): the customer's details go onto the printed
+// sheet, so there is nothing to print them on until the run is done.
+export const AWAITING_RUN = 'AWAITING RUN';
