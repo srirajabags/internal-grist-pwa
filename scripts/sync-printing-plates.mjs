@@ -3,20 +3,31 @@
 // run again at any time: it only adds what is missing and never undoes a
 // change made on the floor. The rules are domain/printing/plateSync.js.
 //
-//   GRIST_API_KEY=xxxx node scripts/sync-printing-plates.mjs [--dry-run] [--since 2026-11-06] [--out plan.json]
+//   GRIST_API_KEY=xxxx node scripts/sync-printing-plates.mjs [--dry-run] [--since 2026-11-06] [--out plan.json] [--no-names]
 //
-//   --since  only orders updated to the factory on or after that day
-//   --out    write the plan (every design added or changed, and why) as JSON
+//   --since     only orders updated to the factory on or after that day
+//   --out       write the plan (every design added or changed, and why) as JSON
+//   --no-names  skip the ERP shop-name step
+//
+// First (26 Dec 2026) it brings the ERP's shop names into Customers, by the
+// "Sync Customer List" button's rules (domain/orders/customerSync.js), so a
+// rack number written into an ERP shop name tonight files tonight's plates. It
+// writes nothing when the ERP list looks broken, and the plates go on with the
+// names Grist has.
 //
 // For each new design it adds the register row, its ADDED movement and one
 // Plate_Sides row per plate (TO BE VERIFIED). The nightly picture job finds
 // the new designs' pictures. Then it keeps every design's plate count in step
 // with its orders -- the office corrects counts in the TIFF checking dashboard
 // (26 Nov 2026, PL-04868) -- adding or removing unchecked plates
-// (plateCountPlan). Needs a key that can write the printing tables.
+// (plateCountPlan). Last, a design with no slot takes the rack number its shop
+// name now holds, and one whose slot the name contradicts is listed for the
+// office (slotFromNamePlan). Needs a key that can write the printing tables
+// and Customers.
 
 import { writeFileSync } from 'node:fs';
-import { syncPlan, plateCountPlan } from '../src/domain/printing/plateSync.js';
+import { syncPlan, plateCountPlan, slotFromNamePlan } from '../src/domain/printing/plateSync.js';
+import { customerSyncPlan, newCustomerRecord, parseErpList, NIGHTLY_LIMITS } from '../src/domain/orders/customerSync.js';
 import { sideRecords } from '../src/domain/printing/plateSets.js';
 import { STATUS } from '../src/domain/printing/printingPlates.js';
 
@@ -27,6 +38,8 @@ const arg = (name) => { const i = process.argv.indexOf(name); return i > 0 ? pro
 const DRY_RUN = process.argv.includes('--dry-run');
 const SINCE = arg('--since');
 const OUT = arg('--out');
+const NAMES = !process.argv.includes('--no-names');
+const ERP_URL = process.env.ERP_URL || 'http://srirajabags.com/rolls_stock.php?cus_list=customerslist';
 const CHUNK = 200;
 if (!KEY) { console.error('Set GRIST_API_KEY and try again.'); process.exit(1); }
 if (SINCE && !/^\d{4}-\d{2}-\d{2}$/.test(SINCE)) { console.error('--since takes YYYY-MM-DD'); process.exit(1); }
@@ -51,6 +64,37 @@ const list = (v) => { try { return (JSON.parse(v || '[]') || []).map(Number).fil
 const say = (m) => console.log(`${DRY_RUN ? '[dry run] ' : ''}${m}`);
 const ist = (sec) => (sec ? new Date((Number(sec) + 19800) * 1000).toISOString().slice(0, 10) : '');
 const today = ist(Date.now() / 1000);
+
+const pl = (id) => `PL-${String(id).padStart(5, '0')}`;
+
+// ---- shop names from the ERP ------------------------------------------------------
+
+const namePhase = async () => {
+    let erp;
+    try {
+        const res = await fetch(ERP_URL, { signal: AbortSignal.timeout(120000) });
+        if (!res.ok) throw new Error(`the ERP answered ${res.status}`);
+        erp = parseErpList(await res.text());
+    } catch (err) {
+        say(`Shop names: not synced (${err.message}); plates use the names Grist has`);
+        return;
+    }
+    const grist = (await sql('SELECT id, Customer_ID AS customerId, Shop_Name AS shopName FROM Customers'));
+    const { adds, renames, stopped } = customerSyncPlan({ grist, erp, limits: NIGHTLY_LIMITS });
+    say(`Shop names: ERP ${erp.length} customers; ${adds.length} new, ${renames.length} shop names to update`);
+    for (const r of renames.slice(0, 400)) say(`  ${r.customerId}  "${r.before}"  ->  "${r.after}"`);
+    if (stopped) { say(`  NOT synced: ${stopped}; plates use the names Grist has`); return; }
+    if (DRY_RUN) return;
+    for (let i = 0; i < adds.length; i += CHUNK) {
+        await api('/tables/Customers/records', 'PUT', { records: adds.slice(i, i + CHUNK).map(newCustomerRecord) });
+    }
+    for (let i = 0; i < renames.length; i += CHUNK) {
+        const part = renames.slice(i, i + CHUNK);
+        await api('/apply', 'POST', [['BulkUpdateRecord', 'Customers', part.map((r) => r.id), { Shop_Name: part.map((r) => r.after) }]]);
+    }
+    say(`  shop names synced: ${adds.length} customers added, ${renames.length} renamed`);
+};
+if (NAMES) await namePhase();
 
 // ---- read ------------------------------------------------------------------------
 
@@ -109,7 +153,6 @@ const countPhase = async () => {
     const counted = await sql(`SELECT id, Plate_Count AS plateCount, Order_Form_Date AS orderDate FROM Sub_Orders
         WHERE Plate IN ('PLATE', 'STEREO')`);
     const plan = plateCountPlan({ designs: ds, sides, orders: counted });
-    const pl = (id) => `PL-${String(id).padStart(5, '0')}`;
     say(`Plate counts: ${plan.counts.length} designs to change, ${plan.addSides.length} plates to add, ${plan.removeSides.length} unchecked extra plates to remove`);
     if (plan.leftAlone.length) say(`  left for a person: ${plan.leftAlone.map((x) => `${pl(x.id)} (${x.have} -> ${x.want})`).join(', ')}`);
     if (DRY_RUN) return;
@@ -138,7 +181,42 @@ const countPhase = async () => {
     say('  plate counts updated');
 };
 
-if (DRY_RUN) { await countPhase(); process.exit(0); }
+// ---- slots from the shop names -----------------------------------------------------
+
+const slotPhase = async () => {
+    const ds = await sql(`SELECT id, Customer AS customer, Plate_Type AS kind, Rack AS rack, Slot AS slot,
+        Status AS status, Notes AS notes FROM Printing_Plates`);
+    const shopOf = new Map((await sql('SELECT id, Shop_Name AS shop FROM Customers')).map((c) => [c.id, c.shop]));
+    const plan = slotFromNamePlan({ designs: ds, shopOf });
+    const byId = new Map(ds.map((d) => [d.id, d]));
+    const shop = (id) => shopOf.get(byId.get(id)?.customer) || '';
+    const at = (id) => { const d = byId.get(id); return `${d.rack || ''}${d.slot ? `-${d.slot}` : ' (no slot)'}`; };
+    say(`Slots from shop names: ${plan.fills.length} designs take their shop name's number; ` +
+        `${plan.differs.length} have a slot the name does not show; ${plan.unclear.length} names hold two numbers of the kind`);
+    for (const f of plan.fills) say(`  ${pl(f.id)} ${at(f.id)} -> ${f.code}  | ${shop(f.id)}`);
+    for (const x of plan.differs) say(`  for the office: ${pl(x.id)} is at ${at(x.id)}, the name says ${x.codes.join(', ')}  | ${shop(x.id)}`);
+    for (const x of plan.unclear) say(`  for the office: ${pl(x.id)} has no slot, the name says ${x.codes.join(' and ')}  | ${shop(x.id)}`);
+    if (DRY_RUN || !plan.fills.length) return;
+    const note = (f) => [byId.get(f.id).notes, `Slot from the shop name (${f.code}), set by plate sync ${today}`].filter(Boolean).join('; ');
+    for (let i = 0; i < plan.fills.length; i += CHUNK) {
+        const part = plan.fills.slice(i, i + CHUNK);
+        await api('/apply', 'POST', [
+            ['BulkUpdateRecord', 'Printing_Plates', part.map((f) => f.id), {
+                Rack: part.map((f) => f.Rack), Slot: part.map((f) => f.Slot), Notes: part.map(note)
+            }],
+            // The plate did not move; its place is now written down.
+            ['BulkAddRecord', 'Printing_Plate_Movements', part.map(() => null), {
+                Plate: part.map((f) => f.id), Action: part.map(() => 'MOVED'),
+                Status_After: part.map((f) => byId.get(f.id).status || STATUS.UNVERIFIED),
+                Rack: part.map((f) => f.Rack), Slot: part.map((f) => f.Slot), At: part.map(() => Math.floor(Date.now() / 1000)),
+                Notes: part.map((f) => `Slot ${f.code} from the shop name, set by plate sync ${today}`)
+            }]
+        ]);
+    }
+    say(`  slots set: ${plan.fills.length}`);
+};
+
+if (DRY_RUN) { await countPhase(); await slotPhase(); process.exit(0); }
 
 // ---- write -----------------------------------------------------------------------
 
@@ -188,4 +266,5 @@ if (blanks.length) {
     say(`  made before the records (Made_On blank): ${blanks.length}`);
 }
 await countPhase();
+await slotPhase();
 say('Done.');

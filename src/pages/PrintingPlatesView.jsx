@@ -24,6 +24,7 @@ import {
     photoActions, photoName
 } from '../domain/printing/plateSets';
 import { confirmReplacement, confirmPhoto } from '../domain/printing/plateConfirm';
+import { nameSlotText } from '../domain/printing/plateSync';
 import { shrinkPhoto } from '../services/shrinkPhoto';
 
 const DOC_ID = '8vRFY3UUf4spJroktByH4u';
@@ -289,6 +290,11 @@ const RackCode = ({ p, shared }) => (
         {shared?.has(p.rackCode) && (
             <div title="This rack code is written on another shop too" className="flex items-center gap-0.5 text-[11px] text-amber-700 whitespace-nowrap">
                 <AlertTriangle size={12} /> another shop too
+            </div>
+        )}
+        {nameSlotText(p) && (
+            <div title="The rack number in the shop name is not this plate's slot" className="flex items-center gap-0.5 text-[11px] font-normal text-amber-700">
+                <AlertTriangle size={12} className="shrink-0" /> {nameSlotText(p)}
             </div>
         )}
     </>
@@ -1110,6 +1116,9 @@ const RackPanel = ({ register, save, runSql, attachments }) => {
                                                 {p.lastUsedOn ? `last used ${dateText(p.lastUsedOn)}` : 'no order on record'}
                                                 {p.status !== STATUS.UNVERIFIED && <> · <span className="font-semibold">{p.status}</span></>}
                                             </div>
+                                            {nameSlotText({ ...p, shop: g.shop }) && (
+                                                <div className="text-[11px] text-amber-700">{nameSlotText({ ...p, shop: g.shop })}</div>
+                                            )}
                                         </button>
                                         {canTakePhoto(p) && (
                                             <PhotoButton plate={p} save={save} attachments={attachments} onChanged={register.reload} compact />

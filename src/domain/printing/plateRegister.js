@@ -87,7 +87,7 @@ export const splitBySize = (design, orders) => {
     return { keep, split: groups.filter((g) => g !== keep) };
 };
 
-const rowFrom = ({ customer, kind, design, rack, slot, notes }) => {
+export const rowFrom = ({ customer, kind, design, rack, slot, notes }) => {
     const latest = design.orders.at(-1);
     const maker = design.madeBy || design.orders[0];
     const [w, h] = design.size;

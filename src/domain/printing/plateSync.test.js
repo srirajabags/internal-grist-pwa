@@ -2,7 +2,7 @@
 // Stores' NEW plate (sub-order 13539, factory 10 Nov) was not in it, nor ~520
 // other plate orders. These hold the rules the catch-up sync adds them by.
 import { describe, it, expect } from 'vitest';
-import { syncPlan, registrable, plateCountPlan } from './plateSync';
+import { syncPlan, registrable, plateCountPlan, nameSlotCheck, slotFromNamePlan, nameSlotText } from './plateSync';
 
 const order = (fields) => ({
     id: 1, customer: 31823, shop: 'T.DEVAYYA CLOTH STORES TYPE-3 AFT A216', city: 'Atmakur(Mahbubnagar)',
@@ -179,5 +179,78 @@ describe('plateCountPlan', () => {
             orders
         });
         expect(plan).toMatchObject({ counts: [], addSides: [], removeSides: [], leftAlone: [], renumber: [] });
+    });
+});
+
+// A rack number the office writes into the shop name after the plate was
+// registered never reached it (26 Dec 2026): R.Vishal's PL-03084 and PL-03085
+// sat on rack K with no slot while the name said K 775.
+describe('nameSlotCheck', () => {
+    const VISHAL = 'R.VISHAL, Raymond Vishal  Main Bazar - Type -3 (AFT) KD 5 K 775';
+    const PRANAV = 'Pranav Selections - Type -3 (AFT).  S16  T-303';
+    const plate = (fields) => ({ kind: 'PLATE', rack: 'K', slot: null, status: 'TO BE VERIFIED', ...fields });
+
+    it('gives a design with no slot the number of its kind from the name', () => {
+        expect(nameSlotCheck(plate(), VISHAL)).toEqual({ fill: expect.objectContaining({ rack: 'K', slot: 775, code: 'K-775' }) });
+        expect(nameSlotCheck(plate({ kind: 'DIGITAL' }), VISHAL)).toEqual({ fill: expect.objectContaining({ rack: 'K', slot: 5, code: 'KD-5' }) });
+    });
+
+    it('takes the rack from the name, not the city rack the design was filed on', () => {
+        expect(nameSlotCheck(plate({ rack: 'S' }), 'Life Style Mens Wear TYPE-2 AFT K-12').fill).toMatchObject({ rack: 'K', slot: 12 });
+    });
+
+    it('guesses nothing when the name holds two numbers of the kind', () => {
+        expect(nameSlotCheck(plate({ rack: 'S' }), PRANAV)).toEqual({ unclear: [expect.objectContaining({ code: 'S-16' }), expect.objectContaining({ code: 'T-303' })] });
+    });
+
+    it('never moves a design that has a slot: one of the name\'s numbers is enough', () => {
+        expect(nameSlotCheck(plate({ rack: 'S', slot: 16 }), PRANAV)).toBeNull();
+    });
+
+    it('lists a design whose slot is none of the name\'s numbers of its kind', () => {
+        expect(nameSlotCheck(plate({ rack: 'K', slot: 700 }), VISHAL)).toEqual({ differs: [expect.objectContaining({ code: 'K-775' })] });
+        // The digital number in the name says nothing about a plate's slot.
+        expect(nameSlotCheck(plate({ rack: 'K', slot: 775, kind: 'STEREO' }), VISHAL)).toBeNull();
+    });
+
+    it('leaves a retired plate alone', () => {
+        expect(nameSlotCheck(plate({ status: 'DISCARDED' }), VISHAL)).toBeNull();
+        expect(nameSlotCheck(plate({ status: 'DAMAGED', slot: 700 }), VISHAL)).toBeNull();
+    });
+
+    it('says nothing when the name has no number', () => {
+        expect(nameSlotCheck(plate(), 'Crazy Boys New - Type-3 Aft')).toBeNull();
+    });
+});
+
+describe('slotFromNamePlan', () => {
+    it('sorts the register into fills, differences and unclear names (R.Vishal, Pranav)', () => {
+        const shopOf = new Map([
+            [364, 'R.VISHAL, Raymond Vishal  Main Bazar - Type -3 (AFT) KD 5 K 775'],
+            [5, 'Pranav Selections - Type -3 (AFT).  S16  T-303']
+        ]);
+        const plan = slotFromNamePlan({ shopOf, designs: [
+            { id: 3084, customer: 364, kind: 'PLATE', rack: 'K', slot: null, status: 'TO BE VERIFIED' },
+            { id: 3085, customer: 364, kind: 'PLATE', rack: 'K', slot: null, status: 'IN RACK' },
+            { id: 6426, customer: 5, kind: 'PLATE', rack: 'S', slot: 16, status: 'IN RACK' },
+            { id: 6427, customer: 5, kind: 'PLATE', rack: 'S', slot: null, status: 'IN RACK' },
+            { id: 9000, customer: 364, kind: 'PLATE', rack: 'K', slot: 7, status: 'IN RACK' }
+        ] });
+        expect(plan.fills).toEqual([
+            { id: 3084, Rack: 'K', Slot: 775, code: 'K-775' },
+            { id: 3085, Rack: 'K', Slot: 775, code: 'K-775' }
+        ]);
+        expect(plan.unclear).toEqual([{ id: 6427, codes: ['S-16', 'T-303'] }]);
+        expect(plan.differs).toEqual([{ id: 9000, codes: ['K-775'] }]);
+    });
+});
+
+describe('nameSlotText', () => {
+    it('tells the card what the shop name says (Sumayya Gold Covering, PL-06513 at V-110)', () => {
+        const shop = 'Sumayya Gold Covering - Type-3 AFT  A-564';
+        expect(nameSlotText({ plateType: 'PLATE', rack: 'V', slot: 110, status: 'IN RACK', shop })).toBe('shop name says A-564: fix the name or move the plate');
+        expect(nameSlotText({ plateType: 'PLATE', rack: 'S', slot: null, status: 'IN RACK', shop })).toBe('shop name says A-564: slot set tonight');
+        expect(nameSlotText({ plateType: 'PLATE', rack: 'A', slot: 564, status: 'IN RACK', shop })).toBe('');
+        expect(nameSlotText({ plateType: 'PLATE', rack: 'S', slot: null, status: 'IN RACK', shop: 'Pranav Selections (AFT). S16 T-303' })).toBe('shop name says S-16 and T-303: which slot?');
     });
 });

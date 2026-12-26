@@ -22,7 +22,7 @@
 // (plastic and BOPP plates are thrown away), and not already on a design.
 
 import { parseRackCodes } from './rackCodes.js';
-import { isReusable, kindOfOrder, rackFor } from './printingPlates.js';
+import { isReusable, isRetired, kindOfOrder, rackFor } from './printingPlates.js';
 import { REACHED_FACTORY, rowFrom } from './plateRegister.js';
 import { designNo } from './plateSets.js';
 
@@ -188,4 +188,56 @@ export const plateCountPlan = ({ designs, sides, orders }) => {
         for (const s of extra) removeSides.push(num(s.id));
     }
     return { counts, addSides, removeSides, leftAlone, renumber };
+};
+
+// A design's slot kept in step with the rack number in its shop's name (26 Dec
+// 2026). A design takes the shop name's number only when it is made; a number
+// the office writes into the name later never reached it (R.Vishal: two plates,
+// PL-03084 and PL-03085, on rack K with no slot, the shop name saying K 775).
+// The user, on the two cases: "lets fix the 1 as above - for both cases":
+//
+//   no slot yet     the design takes the name's number of its kind; if the name
+//                   holds two numbers of that kind, nothing is guessed (unclear)
+//   has a slot      never moved: when the name holds numbers of its kind and
+//                   none is the design's, it is listed for the office to tidy
+//                   the name (differs) -- most are a second slot of the same
+//                   shop or numbers run together (G2A253), not a wrong slot
+//
+// A retired plate (damaged, discarded) is left alone either way.
+export const nameSlotCheck = (design, shopName) => {
+    if (isRetired(design)) return null;
+    const codes = parseRackCodes(shopName).filter((c) => c.kind === design.kind);
+    if (!codes.length) return null;
+    const slot = num(design.slot);
+    if (!slot) return codes.length === 1 ? { fill: codes[0] } : { unclear: codes };
+    const here = codes.some((c) => c.rack === norm(design.rack) && c.slot === slot);
+    return here ? null : { differs: codes };
+};
+
+// `designs`: [{ id, customer, kind, rack, slot, status }]; `shopOf`: customer id
+// -> shop name. Returns { fills: [{ id, Rack, Slot, code }], differs, unclear:
+// [{ id, codes }] }.
+export const slotFromNamePlan = ({ designs, shopOf }) => {
+    const fills = [];
+    const differs = [];
+    const unclear = [];
+    for (const d of designs || []) {
+        const check = nameSlotCheck(d, shopOf.get(num(d.customer)));
+        if (!check) continue;
+        if (check.fill) fills.push({ id: num(d.id), Rack: check.fill.rack, Slot: check.fill.slot, code: check.fill.code });
+        else if (check.differs) differs.push({ id: num(d.id), codes: check.differs.map((c) => c.code) });
+        else unclear.push({ id: num(d.id), codes: check.unclear.map((c) => c.code) });
+    }
+    return { fills, differs, unclear };
+};
+
+// The same check as a line on the plate's card, so the person at the rack and
+// the office see it before the night's sync (or, for `differs`, until the name
+// is tidied). `p` is a register row as the app holds it.
+export const nameSlotText = (p) => {
+    const check = nameSlotCheck({ kind: p.plateType ?? p.kind, rack: p.rack, slot: p.slot, status: p.status }, p.shop);
+    if (!check) return '';
+    if (check.fill) return `shop name says ${check.fill.code}: slot set tonight`;
+    const codes = (check.differs || check.unclear).map((c) => c.code);
+    return check.differs ? `shop name says ${codes.join(', ')}: fix the name or move the plate` : `shop name says ${codes.join(' and ')}: which slot?`;
 };
