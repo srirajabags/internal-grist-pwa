@@ -381,7 +381,7 @@ const BatchDetail = ({ batch, runSql, apply, runSteps, canHandlePlates, canRun, 
     const saveRow = async (job, out, row) => {
         setSavingRow(out.id);
         const ok = await runSteps(`Save ${out.shop || 'the shop'}`, [
-            ['Save the figures', () => apply(rowActions(batch.machine, out.id, row))]
+            ['Save the figures', () => apply(rowActions(batch.machine, out, row))]
         ]);
         setSavingRow(null);
         return ok;

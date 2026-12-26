@@ -5,12 +5,18 @@
 // 23 Dec 2026: "it should be saved shop by shop"); the ink job is closed after,
 // once every row is saved.
 //
-//   single / double / 3 colour   printed bags, misprint kg, wastage kg
-//   4 colour (stitching sheets)  sheets printed, counting bags, misprint bags,
-//                                misprint kg, wastage kg
-//   plastic single               kgs printed, misprint kg, wastage kg
-//   8 colour stereo              rolls used, return rolls, kgs for billing,
-//                                misprint kg
+// What is asked follows the kind of bag, since that is what the operator can
+// weigh or count; the other figure is worked out (user, 26 Dec 2026):
+//
+//   d-cut, handle, plastic   printed kg      -> bags worked out
+//   stitching, any colours   sheets printed  -> kg worked out (and bags, two
+//                                               sheets each)
+//   dark box bags            printed bags, being ready bags counted out
+//
+// each with misprint kg and wastage kg. Two presses record more, as their paper
+// lists did: the 4 colour press counts the bags and misprint bags of its
+// stitching sheets, and the 8 colour stereo its rolls used, return rolls and
+// kgs for billing.
 //
 // Every box must be filled: zero is a real answer, blank is not. The figure that
 // says something was printed (bags, sheets, kgs, kgs for billing) cannot be 0.
@@ -19,10 +25,11 @@
 
 import { machineKind, MACHINES } from './printingMachines.js';
 import { OUTPUTS_TABLE, JOBS_TABLE } from './printingJobs.js';
+import { bagsFromKg, kgFromSheets, SHEETS_PER_BAG } from './printingSheet.js';
 
 const F = {
     printedBags: { key: 'printedBags', label: 'Printed bags', column: 'Printed_Count', kind: 'count', main: true },
-    printedKg: { key: 'printedKg', label: 'Kgs printed', column: 'Printed_Weight_Kg_', kind: 'kg', main: true },
+    printedKg: { key: 'printedKg', label: 'Printed kg', column: 'Printed_Weight_Kg_', kind: 'kg', main: true },
     sheetsPrinted: { key: 'sheetsPrinted', label: 'Sheets printed', column: 'Sheets_Printed', kind: 'count', main: true },
     countingBags: { key: 'countingBags', label: 'Counting bags', column: 'Printed_Count', kind: 'count' },
     misprintBags: { key: 'misprintBags', label: 'Misprint bags', column: 'Misprint_Bags', kind: 'count' },
@@ -33,18 +40,45 @@ const F = {
     wastageKg: { key: 'wastageKg', label: 'Wastage kg', column: 'Wastage_Weight_Kg_', kind: 'kg' }
 };
 
-const OFFSET = [F.printedBags, F.misprintKg, F.wastageKg];
-const FIELDS = {
-    [MACHINES.SINGLE]: OFFSET,
-    [MACHINES.DOUBLE]: OFFSET,
-    [MACHINES.THREE]: OFFSET,
-    [MACHINES.SCREEN]: OFFSET,
-    [MACHINES.FOUR]: [F.sheetsPrinted, F.countingBags, F.misprintBags, F.misprintKg, F.wastageKg],
-    [MACHINES.PLASTIC]: [F.printedKg, F.misprintKg, F.wastageKg],
-    [MACHINES.STEREO]: [F.rollsUsed, F.returnRolls, F.billingKg, F.misprintKg]
+const BAGS = [F.printedBags, F.misprintKg, F.wastageKg];
+const KGS = [F.printedKg, F.misprintKg, F.wastageKg];
+const SHEETS = [F.sheetsPrinted, F.misprintKg, F.wastageKg];
+const COUNTED_SHEETS = [F.sheetsPrinted, F.countingBags, F.misprintBags, F.misprintKg, F.wastageKg];
+const ROLLS = [F.rollsUsed, F.returnRolls, F.billingKg, F.misprintKg];
+
+const norm = (v) => String(v ?? '').trim().toUpperCase();
+
+export const entryFields = (machine, so) => {
+    const kind = machineKind(machine);
+    if (kind === MACHINES.STEREO) return ROLLS;
+    const model = norm(so?.model);
+    if (model === 'BOX BAG') return BAGS;
+    if (model === 'STITCHING') return kind === MACHINES.FOUR ? COUNTED_SHEETS : SHEETS;
+    return KGS;
 };
 
-export const entryFields = (machine) => FIELDS[machineKind(machine)] || OFFSET;
+// An output is one order's row; one from Nov can hold more, and goes by its first.
+const orderOf = (out) => out?.subOrders?.[0];
+const fieldsOf = (machine, out) => entryFields(machine, orderOf(out));
+
+// The figures worked out from what was typed: [{ label, column, value, approx }].
+// `value` is null until the box they come from is filled, or when the order lacks
+// the size or GSM to work it out.
+export const autoFigures = (machine, so, row) => {
+    const keys = entryFields(machine, so).map((f) => f.key);
+    if (keys.includes('sheetsPrinted')) {
+        const sheets = Number(row?.sheetsPrinted) || 0;
+        const auto = [{ label: 'Kg', column: 'Printed_Weight_Kg_', value: kgFromSheets(so, sheets), approx: false }];
+        if (!keys.includes('countingBags')) {
+            auto.push({ label: 'Bags', column: 'Printed_Count', value: Math.floor(sheets / SHEETS_PER_BAG) || null, approx: false });
+        }
+        return auto;
+    }
+    const from = ['printedKg', 'billingKg'].find((k) => keys.includes(k));
+    if (!from) return [];
+    const bags = bagsFromKg(so, row?.[from]);
+    return [{ label: 'Bags', column: 'Printed_Count', value: bags?.count ?? null, approx: Boolean(bags?.approx) }];
+};
 
 // The columns on Printing_Job_Outputs these need that Nov's tables did not have.
 // Added to Grist only with the user's approval (scripts/add-printing-entry-columns.mjs).
@@ -69,24 +103,28 @@ const fieldProblem = (field, raw) => {
 };
 
 // The problems with one row as typed: { [fieldKey]: text }.
-export const rowProblems = (machine, row) => entryFields(machine)
+export const rowProblems = (machine, so, row) => entryFields(machine, so)
     .map((f) => fieldProblem(f, row?.[f.key]))
     .filter(Boolean);
 
-// One shop's figures, saved on their own. Two boxes never share a column on one
-// press (counting bags is the 4 colour press's printed count).
-export const rowActions = (machine, outputId, row) => [
-    ['UpdateRecord', OUTPUTS_TABLE, outputId, Object.fromEntries(entryFields(machine).map((f) => [f.column, Number(row[f.key])]))]
+// One shop's figures, saved on their own, typed and worked out together. No two
+// share a column (counting bags is the 4 colour press's printed count). A figure
+// that cannot be worked out is saved as 0, so a correction leaves no old one.
+export const rowActions = (machine, out, row) => [
+    ['UpdateRecord', OUTPUTS_TABLE, out.id, Object.fromEntries([
+        ...fieldsOf(machine, out).map((f) => [f.column, Number(row[f.key])]),
+        ...autoFigures(machine, orderOf(out), row).map((f) => [f.column, f.value ?? 0])
+    ])]
 ];
 
 // Whether a row has been saved. Grist gives an untouched number column 0, so
 // only the main figure can tell: a saved one is never 0 (fieldProblem).
-export const isRowSaved = (machine, out) => entryFields(machine)
+export const isRowSaved = (machine, out) => fieldsOf(machine, out)
     .filter((f) => f.main)
     .every((f) => Number(out?.figures?.[f.column]) > 0);
 
 // A saved row's figures as typed text, for correcting it.
-export const rowFromFigures = (machine, out) => Object.fromEntries(entryFields(machine)
+export const rowFromFigures = (machine, out) => Object.fromEntries(fieldsOf(machine, out)
     .map((f) => [f.key, blank(out?.figures?.[f.column]) ? '' : String(out.figures[f.column])]));
 
 export const unsavedRows = (machine, job) => (job?.outputs || []).filter((out) => !isRowSaved(machine, out));
@@ -106,6 +144,9 @@ export const finishActions = (machine, job, damaged = []) => {
 };
 
 // What a saved row reported, read back off the output for the screen.
-export const enteredFigures = (machine, out) => entryFields(machine)
+export const enteredFigures = (machine, out) => [
+    ...fieldsOf(machine, out),
+    ...autoFigures(machine, orderOf(out), {}).filter((f) => Number(out?.figures?.[f.column]) > 0)
+]
     .map((f) => ({ label: f.label, value: out?.figures?.[f.column] }))
     .filter((x) => x.value !== null && x.value !== undefined && x.value !== '');

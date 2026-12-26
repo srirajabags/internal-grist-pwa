@@ -4,7 +4,7 @@ import { X, CheckCircle2, Loader2, Pencil, Save } from 'lucide-react';
 import RowCard from './PrintingRowCard';
 import useDesignShots from '../hooks/useDesignShots';
 import { printingSheet } from '../domain/printing/printingSheet';
-import { entryFields, rowProblems, isRowSaved, rowFromFigures, enteredFigures, unsavedRows, canFinish } from '../domain/printing/printingEntry';
+import { entryFields, autoFigures, rowProblems, isRowSaved, rowFromFigures, enteredFigures, unsavedRows, canFinish } from '../domain/printing/printingEntry';
 import { plateLabel } from '../domain/printing/plateSets';
 
 // The operator's screen for an ink job (user, 22 Dec 2026): the rows of the
@@ -24,7 +24,6 @@ const clearDraft = (job) => {
 };
 
 const PrintingEntrySheet = ({ machine, job, plates, busy, savingRow, onClose, onSaveRow, onFinish, runSql, getHeaders, getUrl }) => {
-    const fields = entryFields(machine);
     // Rows in the list's order; an output from before 22 Dec can hold more
     // than one order, and shows its first.
     const sheet = useMemo(() => printingSheet(machine, job.outputs.flatMap((o) => o.subOrders.slice(0, 1))), [machine, job]);
@@ -51,7 +50,7 @@ const PrintingEntrySheet = ({ machine, job, plates, busy, savingRow, onClose, on
     const saveRow = async (out) => {
         const row = rows[out.id];
         setTried((prev) => new Set(prev).add(out.id));
-        if (rowProblems(machine, row).length) return;
+        if (rowProblems(machine, out.subOrders[0], row).length) return;
         if (await onSaveRow(out, row)) {
             dropRow(out.id);
             setTried((prev) => { const next = new Set(prev); next.delete(out.id); return next; });
@@ -76,9 +75,12 @@ const PrintingEntrySheet = ({ machine, job, plates, busy, savingRow, onClose, on
             <div className="flex-1 overflow-y-auto p-3 space-y-3 max-w-xl w-full mx-auto">
                 {outputs.map((out) => {
                     const row = rowBySo.get(out.subOrders[0]?.id) || { no: '', shop: out.shop, city: out.city };
+                    const so = out.subOrders[0];
+                    const fields = entryFields(machine, so);
                     const isSaved = isRowSaved(machine, out);
                     const editing = !isSaved || Boolean(rows[out.id]);
-                    const mine = tried.has(out.id) ? rowProblems(machine, rows[out.id]) : [];
+                    const mine = tried.has(out.id) ? rowProblems(machine, so, rows[out.id]) : [];
+                    const auto = autoFigures(machine, so, rows[out.id]);
                     const savingThis = savingRow === out.id;
                     return (
                         <RowCard key={out.id} row={row} pics={shots.get(row.subOrderId)}>
@@ -101,6 +103,12 @@ const PrintingEntrySheet = ({ machine, job, plates, busy, savingRow, onClose, on
                                             </label>
                                         ))}
                                     </div>
+                                    {auto.map((f) => (
+                                        <div key={f.label} className="flex items-baseline justify-between rounded-lg bg-slate-100 px-3 py-2 text-sm text-slate-600">
+                                            <span>{f.label} (auto)</span>
+                                            <b className="text-lg text-slate-900 tabular-nums">{f.value == null ? '–' : `${f.approx ? '~' : ''}${f.value.toLocaleString('en-IN')}`}</b>
+                                        </div>
+                                    ))}
                                     {mine.map((p) => <p key={p} className="text-xs text-rose-600 first-letter:uppercase">{p}</p>)}
                                     <div className="flex gap-2">
                                         {isSaved && (

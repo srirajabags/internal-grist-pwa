@@ -73,6 +73,25 @@ export const bagsFor = (so, perKg = officePerKg) => {
     return cloth ? { count: cloth, approx: true } : null;
 };
 
+// The bags in a weight of printed bags off the scale, counted as the list counts
+// its target, so weighing the target's kgs gives the target's bags.
+export const bagsFromKg = (so, kg) => {
+    const weight = num(kg);
+    if (!(weight > 0)) return null;
+    const chart = num(officePerKg(so));
+    if (chart > 0) return { count: Math.floor(weight) * chart, approx: false };
+    const cloth = dcutBagCount({ ...so, qty: weight, qtyType: 'WEIGHT (KG)' }, 0);
+    return cloth ? { count: cloth, approx: true } : null;
+};
+
+// The weight of a count of sheets: the sheet's area x its GSM. A square inch is
+// 0.00064516 square metres.
+export const kgFromSheets = (so, sheets) => {
+    const [w, h] = String(so?.sheetSize || '').toLowerCase().split('x').map(num);
+    const kg = num(sheets) * w * (h || 0) * 0.00064516 * num(so?.bagGsm) / 1000;
+    return kg > 0 ? round2(kg) : null;
+};
+
 // The sheets a stitching order is printed on: a front and a back to every bag.
 // With two plates (DIFFERENT) each plate prints half of them, and the office
 // writes the figure once per plate (Swathi Colours: 1,100 and 1,100).

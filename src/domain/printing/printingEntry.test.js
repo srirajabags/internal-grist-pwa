@@ -1,55 +1,101 @@
 import { describe, it, expect } from 'vitest';
-import { entryFields, rowProblems, rowActions, isRowSaved, rowFromFigures, unsavedRows, canFinish, finishActions, enteredFigures } from './printingEntry';
+import { entryFields, autoFigures, rowProblems, rowActions, isRowSaved, rowFromFigures, unsavedRows, canFinish, finishActions, enteredFigures } from './printingEntry';
 import { MACHINES, singlePress } from './printingMachines';
 
-const keys = (m) => entryFields(m).map((f) => f.key);
+const cloth = { material: 'NON-WOVEN', bagGsm: '80' };
+const dcut = { ...cloth, id: 1, model: 'DCUT', bagW: '10', bagH: '14' };
+const handle = { ...cloth, id: 2, model: 'HANDLE', bagW: '16', bagH: '18' };
+const stitching = { id: 3, model: 'STITCHING', material: 'NON-WOVEN', bagW: '16', bagH: '18', sheetSize: '16x19', bagGsm: '110' };
+const plastic = { id: 4, model: 'DCUT', material: 'PLASTIC', bagW: '10', bagH: '14', bagGsm: '200' };
+const boxBag = { id: 5, model: 'BOX BAG', material: 'BOPP LAMINATED', bagW: '16', bagH: '16', bagGsm: '110' };
 
-describe('entryFields — the boxes of each press\'s paper list, in the app (user, 22 Dec 2026)', () => {
-    it('asks an offset press for bags, misprint and wastage', () => {
-        expect(keys(singlePress(2))).toEqual(['printedBags', 'misprintKg', 'wastageKg']);
-        expect(keys(MACHINES.DOUBLE)).toEqual(keys(MACHINES.THREE));
+const keys = (m, so) => entryFields(m, so).map((f) => f.key);
+
+describe('entryFields — asked by the kind of bag (user, 26 Dec 2026)', () => {
+    it('asks kg for d-cut, handle and plastic, on any press', () => {
+        const kg = ['printedKg', 'misprintKg', 'wastageKg'];
+        expect(keys(singlePress(2), dcut)).toEqual(kg);
+        expect(keys(MACHINES.DOUBLE, handle)).toEqual(kg);
+        expect(keys(MACHINES.THREE, handle)).toEqual(kg);
+        expect(keys(MACHINES.FOUR, dcut)).toEqual(kg);
+        expect(keys(MACHINES.PLASTIC, plastic)).toEqual(kg);
+        expect(keys('PLS SINGLE COLOUR', plastic)).toEqual(kg);
     });
 
-    it('asks the 4 colour press for sheets and the bags counted from them', () => {
-        expect(keys(MACHINES.FOUR)).toEqual(['sheetsPrinted', 'countingBags', 'misprintBags', 'misprintKg', 'wastageKg']);
+    it('asks sheets for stitching: single, double and multi colour', () => {
+        expect(keys(singlePress(1), stitching)).toEqual(['sheetsPrinted', 'misprintKg', 'wastageKg']);
+        expect(keys(MACHINES.DOUBLE, stitching)).toEqual(['sheetsPrinted', 'misprintKg', 'wastageKg']);
+        expect(keys(MACHINES.FOUR, stitching)).toEqual(['sheetsPrinted', 'countingBags', 'misprintBags', 'misprintKg', 'wastageKg']);
     });
 
-    it('asks plastic for kgs, and the stereo for rolls and billing kgs', () => {
-        expect(keys(MACHINES.PLASTIC)).toEqual(['printedKg', 'misprintKg', 'wastageKg']);
-        expect(keys(MACHINES.STEREO)).toEqual(['rollsUsed', 'returnRolls', 'billingKg', 'misprintKg']);
+    it('asks the stereo for rolls and billing kgs, and box bags for a count', () => {
+        expect(keys(MACHINES.STEREO, plastic)).toEqual(['rollsUsed', 'returnRolls', 'billingKg', 'misprintKg']);
+        expect(keys(MACHINES.SCREEN, boxBag)).toEqual(['printedBags', 'misprintKg', 'wastageKg']);
+    });
+});
+
+describe('autoFigures — the figure not typed is worked out (user, 26 Dec 2026)', () => {
+    const auto = (m, so, row) => Object.fromEntries(autoFigures(m, so, row).map((f) => [f.column, f.value]));
+
+    it('gives the bags of a weight, at the rate the list was made with', () => {
+        // JSR 116411: 16.5 kg on the list is 1,104 bags.
+        expect(autoFigures(singlePress(1), dcut, { printedKg: '16.5' })).toEqual([{ label: 'Bags', column: 'Printed_Count', value: 1104, approx: false }]);
+        expect(auto(singlePress(1), handle, { printedKg: '22' })).toEqual({ Printed_Count: 792 });
     });
 
-    it('reads a Nov batch by its kind', () => {
-        expect(keys('PLS SINGLE COLOUR')).toEqual(keys(MACHINES.PLASTIC));
+    it('marks a size outside the chart as approximate', () => {
+        const [bags] = autoFigures(MACHINES.PLASTIC, plastic, { printedKg: '11' });
+        expect(bags.approx).toBe(true);
+        expect(bags.value).toBeGreaterThan(0);
+    });
+
+    it('gives the kg of a count of sheets, and two sheets to a bag', () => {
+        // 16 x 19 in at 110 GSM is 21.57 g: 440 sheets are 9.49 kg.
+        expect(auto(singlePress(1), stitching, { sheetsPrinted: '440' })).toEqual({ Printed_Weight_Kg_: 9.49, Printed_Count: 220 });
+    });
+
+    it('leaves the 4 colour press its own count of bags', () => {
+        expect(auto(MACHINES.FOUR, stitching, { sheetsPrinted: '440' })).toEqual({ Printed_Weight_Kg_: 9.49 });
+    });
+
+    it('has nothing to show before the box is filled, or with no size to go by', () => {
+        expect(auto(singlePress(1), dcut, undefined)).toEqual({ Printed_Count: null });
+        expect(auto(singlePress(1), { ...stitching, sheetSize: '' }, { sheetsPrinted: '440' }).Printed_Weight_Kg_).toBeNull();
     });
 });
 
 describe('rowProblems — every box filled, zero allowed, nothing printed not', () => {
-    it('accepts a full row, zeros included', () => {
-        expect(rowProblems(singlePress(1), { printedBags: '2376', misprintKg: '0', wastageKg: '0' })).toEqual([]);
+    it('accepts a full row, zeros and part kgs included', () => {
+        expect(rowProblems(singlePress(1), dcut, { printedKg: '16.5', misprintKg: '0', wastageKg: '0' })).toEqual([]);
     });
 
     it('names the box that is empty', () => {
-        expect(rowProblems(singlePress(1), { printedBags: '500', misprintKg: '', wastageKg: '0' })).toEqual(['enter misprint kg (0 if none)']);
-        expect(rowProblems(singlePress(1), undefined)).toHaveLength(3);
+        expect(rowProblems(singlePress(1), dcut, { printedKg: '16', misprintKg: '', wastageKg: '0' })).toEqual(['enter misprint kg (0 if none)']);
+        expect(rowProblems(singlePress(1), dcut, undefined)).toHaveLength(3);
     });
 
-    it('refuses part of a bag and a printed figure of 0', () => {
-        expect(rowProblems(singlePress(1), { printedBags: '12.5', misprintKg: '0', wastageKg: '0' })).toEqual(['printed bags must be a whole number']);
-        expect(rowProblems(singlePress(1), { printedBags: '0', misprintKg: '0', wastageKg: '0' })).toEqual(['printed bags cannot be 0 when the order was printed']);
+    it('refuses part of a sheet and a printed figure of 0', () => {
+        expect(rowProblems(singlePress(1), stitching, { sheetsPrinted: '12.5', misprintKg: '0', wastageKg: '0' })).toEqual(['sheets printed must be a whole number']);
+        expect(rowProblems(singlePress(1), dcut, { printedKg: '0', misprintKg: '0', wastageKg: '0' })).toEqual(['printed kg cannot be 0 when the order was printed']);
     });
 });
 
 // The first version saved the whole ink at once, so a shop finished in the
 // morning reached Grist only when the last one was done (user, 23 Dec 2026).
 describe('saving shop by shop', () => {
-    const saved = (id, bags, wastage) => ({ id, figures: { Printed_Count: bags, Misprint_Weight_Kg_: 0, Wastage_Weight_Kg_: wastage } });
-    const untouched = (id) => ({ id, figures: { Printed_Count: 0, Misprint_Weight_Kg_: 0, Wastage_Weight_Kg_: 0 } });
+    const saved = (id, kg, wastage) => ({ id, subOrders: [dcut], figures: { Printed_Weight_Kg_: kg, Printed_Count: 690, Misprint_Weight_Kg_: 0, Wastage_Weight_Kg_: wastage } });
+    const untouched = (id) => ({ id, subOrders: [dcut], figures: { Printed_Weight_Kg_: 0, Printed_Count: 0, Misprint_Weight_Kg_: 0, Wastage_Weight_Kg_: 0 } });
 
     it('writes that shop only, and does not close the job', () => {
         const row = { sheetsPrinted: '2200', countingBags: '1080', misprintBags: '20', misprintKg: '0.4', wastageKg: '0.3' };
-        expect(rowActions(MACHINES.FOUR, 70, row)).toEqual([
-            ['UpdateRecord', 'Printing_Job_Outputs', 70, { Sheets_Printed: 2200, Printed_Count: 1080, Misprint_Bags: 20, Misprint_Weight_Kg_: 0.4, Wastage_Weight_Kg_: 0.3 }]
+        expect(rowActions(MACHINES.FOUR, { id: 70, subOrders: [stitching] }, row)).toEqual([
+            ['UpdateRecord', 'Printing_Job_Outputs', 70, { Sheets_Printed: 2200, Printed_Count: 1080, Misprint_Bags: 20, Misprint_Weight_Kg_: 0.4, Wastage_Weight_Kg_: 0.3, Printed_Weight_Kg_: 47.46 }]
+        ]);
+    });
+
+    it('writes the bags worked out beside the kg typed', () => {
+        expect(rowActions(singlePress(1), { id: 3, subOrders: [dcut] }, { printedKg: '16.5', misprintKg: '0.2', wastageKg: '0' })).toEqual([
+            ['UpdateRecord', 'Printing_Job_Outputs', 3, { Printed_Weight_Kg_: 16.5, Misprint_Weight_Kg_: 0.2, Wastage_Weight_Kg_: 0, Printed_Count: 1104 }]
         ]);
     });
 
@@ -60,7 +106,7 @@ describe('saving shop by shop', () => {
     });
 
     it('reads a saved row back for correcting', () => {
-        expect(rowFromFigures(singlePress(1), saved(1, 660, 0.1))).toEqual({ printedBags: '660', misprintKg: '0', wastageKg: '0.1' });
+        expect(rowFromFigures(singlePress(1), saved(1, 660, 0.1))).toEqual({ printedKg: '660', misprintKg: '0', wastageKg: '0.1' });
     });
 
     it('lets the ink be finished only when every shop is saved', () => {
@@ -87,7 +133,7 @@ describe('saving shop by shop', () => {
 
 describe('enteredFigures — what a finished row shows', () => {
     it('lists only the figures the press records that were filled in', () => {
-        expect(enteredFigures(singlePress(1), { figures: { Printed_Count: 500, Misprint_Weight_Kg_: 0, Wastage_Weight_Kg_: null } }))
-            .toEqual([{ label: 'Printed bags', value: 500 }, { label: 'Misprint kg', value: 0 }]);
+        expect(enteredFigures(singlePress(1), { subOrders: [dcut], figures: { Printed_Weight_Kg_: 10, Printed_Count: 690, Misprint_Weight_Kg_: 0, Wastage_Weight_Kg_: null } }))
+            .toEqual([{ label: 'Printed kg', value: 10 }, { label: 'Misprint kg', value: 0 }, { label: 'Bags', value: 690 }]);
     });
 });
