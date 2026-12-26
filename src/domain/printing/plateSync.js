@@ -196,12 +196,16 @@ export const plateCountPlan = ({ designs, sides, orders }) => {
 // PL-03084 and PL-03085, on rack K with no slot, the shop name saying K 775).
 // The user, on the two cases: "lets fix the 1 as above - for both cases":
 //
-//   no slot yet     the design takes the name's number of its kind; if the name
-//                   holds two numbers of that kind, nothing is guessed (unclear)
-//   has a slot      never moved: when the name holds numbers of its kind and
-//                   none is the design's, it is listed for the office to tidy
-//                   the name (differs) -- most are a second slot of the same
-//                   shop or numbers run together (G2A253), not a wrong slot
+//   no slot yet     the design takes the name's number of its kind (fill)
+//   another slot    the name is right, the design moves to its number (move):
+//                   "the rack code that lives in the shop name should be
+//                   considered correct" (26 Dec 2026). Sumayya Gold Covering:
+//                   made at V-110 when the name said V110, renamed A-564 in the
+//                   ERP, and the register still sent people to V
+//
+// A slot that is one of the name's numbers stays. When the name holds two
+// numbers of the kind and the design is on neither, nothing is guessed
+// (unclear). A name with no number of the kind says nothing: the slot stays.
 //
 // A retired plate (damaged, discarded) is left alone either way.
 export const nameSlotCheck = (design, shopName) => {
@@ -209,35 +213,46 @@ export const nameSlotCheck = (design, shopName) => {
     const codes = parseRackCodes(shopName).filter((c) => c.kind === design.kind);
     if (!codes.length) return null;
     const slot = num(design.slot);
-    if (!slot) return codes.length === 1 ? { fill: codes[0] } : { unclear: codes };
-    const here = codes.some((c) => c.rack === norm(design.rack) && c.slot === slot);
-    return here ? null : { differs: codes };
+    if (slot && codes.some((c) => c.rack === norm(design.rack) && c.slot === slot)) return null;
+    if (codes.length > 1) return { unclear: codes };
+    return slot ? { move: codes[0] } : { fill: codes[0] };
 };
 
 // `designs`: [{ id, customer, kind, rack, slot, status }]; `shopOf`: customer id
-// -> shop name. Returns { fills: [{ id, Rack, Slot, code }], differs, unclear:
+// -> shop name. Returns { fills, moves: [{ id, Rack, Slot, code }], unclear:
 // [{ id, codes }] }.
 export const slotFromNamePlan = ({ designs, shopOf }) => {
     const fills = [];
-    const differs = [];
+    const moves = [];
     const unclear = [];
     for (const d of designs || []) {
         const check = nameSlotCheck(d, shopOf.get(num(d.customer)));
         if (!check) continue;
-        if (check.fill) fills.push({ id: num(d.id), Rack: check.fill.rack, Slot: check.fill.slot, code: check.fill.code });
-        else if (check.differs) differs.push({ id: num(d.id), codes: check.differs.map((c) => c.code) });
+        const to = check.fill || check.move;
+        if (to) (check.fill ? fills : moves).push({ id: num(d.id), Rack: to.rack, Slot: to.slot, code: to.code });
         else unclear.push({ id: num(d.id), codes: check.unclear.map((c) => c.code) });
     }
-    return { fills, differs, unclear };
+    return { fills, moves, unclear };
+};
+
+// Moving a design in the register does not move the plate on the rack, so its
+// plates go back to TO BE VERIFIED for someone to look in the new slot (user,
+// 26 Dec 2026) -- also those not found, since they were looked for in the old
+// one. A plate out with a printing job stays ISSUED: the job still holds it.
+// `sides`: [{ id, design, status }].
+const RECHECK = ['IN RACK', 'NOT FOUND'];
+export const sidesToRecheck = (moves, sides) => {
+    const moved = new Set((moves || []).map((m) => num(m.id)));
+    return (sides || []).filter((s) => moved.has(num(s.design)) && RECHECK.includes(s.status));
 };
 
 // The same check as a line on the plate's card, so the person at the rack and
-// the office see it before the night's sync (or, for `differs`, until the name
+// the office see it before the night's sync (or, for `unclear`, until the name
 // is tidied). `p` is a register row as the app holds it.
 export const nameSlotText = (p) => {
     const check = nameSlotCheck({ kind: p.plateType ?? p.kind, rack: p.rack, slot: p.slot, status: p.status }, p.shop);
     if (!check) return '';
     if (check.fill) return `shop name says ${check.fill.code}: slot set tonight`;
-    const codes = (check.differs || check.unclear).map((c) => c.code);
-    return check.differs ? `shop name says ${codes.join(', ')}: fix the name or move the plate` : `shop name says ${codes.join(' and ')}: which slot?`;
+    if (check.move) return `shop name says ${check.move.code}: slot changes tonight`;
+    return `shop name says ${check.unclear.map((c) => c.code).join(' and ')}: which slot?`;
 };

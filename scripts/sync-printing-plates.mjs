@@ -20,13 +20,13 @@
 // the new designs' pictures. Then it keeps every design's plate count in step
 // with its orders -- the office corrects counts in the TIFF checking dashboard
 // (26 Nov 2026, PL-04868) -- adding or removing unchecked plates
-// (plateCountPlan). Last, a design with no slot takes the rack number its shop
-// name now holds, and one whose slot the name contradicts is listed for the
-// office (slotFromNamePlan). Needs a key that can write the printing tables
+// (plateCountPlan). Last, a design takes the rack number its shop name now
+// holds; one moved from another slot goes back to TO BE VERIFIED, and a name
+// with two numbers is listed for the office (slotFromNamePlan). Needs a key that can write the printing tables
 // and Customers.
 
 import { writeFileSync } from 'node:fs';
-import { syncPlan, plateCountPlan, slotFromNamePlan } from '../src/domain/printing/plateSync.js';
+import { syncPlan, plateCountPlan, slotFromNamePlan, sidesToRecheck } from '../src/domain/printing/plateSync.js';
 import { customerSyncPlan, newCustomerRecord, parseErpList, NIGHTLY_LIMITS } from '../src/domain/orders/customerSync.js';
 import { sideRecords } from '../src/domain/printing/plateSets.js';
 import { STATUS } from '../src/domain/printing/printingPlates.js';
@@ -192,28 +192,41 @@ const slotPhase = async () => {
     const shop = (id) => shopOf.get(byId.get(id)?.customer) || '';
     const at = (id) => { const d = byId.get(id); return `${d.rack || ''}${d.slot ? `-${d.slot}` : ' (no slot)'}`; };
     say(`Slots from shop names: ${plan.fills.length} designs take their shop name's number; ` +
-        `${plan.differs.length} have a slot the name does not show; ${plan.unclear.length} names hold two numbers of the kind`);
+        `${plan.moves.length} move to it from another slot; ${plan.unclear.length} names hold two numbers of the kind`);
     for (const f of plan.fills) say(`  ${pl(f.id)} ${at(f.id)} -> ${f.code}  | ${shop(f.id)}`);
-    for (const x of plan.differs) say(`  for the office: ${pl(x.id)} is at ${at(x.id)}, the name says ${x.codes.join(', ')}  | ${shop(x.id)}`);
-    for (const x of plan.unclear) say(`  for the office: ${pl(x.id)} has no slot, the name says ${x.codes.join(' and ')}  | ${shop(x.id)}`);
-    if (DRY_RUN || !plan.fills.length) return;
-    const note = (f) => [byId.get(f.id).notes, `Slot from the shop name (${f.code}), set by plate sync ${today}`].filter(Boolean).join('; ');
-    for (let i = 0; i < plan.fills.length; i += CHUNK) {
-        const part = plan.fills.slice(i, i + CHUNK);
+    for (const m of plan.moves) say(`  moved: ${pl(m.id)} ${at(m.id)} -> ${m.code}  | ${shop(m.id)}`);
+    for (const x of plan.unclear) say(`  for the office: ${pl(x.id)} is at ${at(x.id)}, the name says ${x.codes.join(' and ')}  | ${shop(x.id)}`);
+    const places = [...plan.fills, ...plan.moves];
+    const recheck = plan.moves.length
+        ? sidesToRecheck(plan.moves, await sql('SELECT id, Design AS design, Status AS status FROM Plate_Sides')) : [];
+    if (recheck.length) say(`  ${recheck.length} plates of the moved designs go back to ${STATUS.UNVERIFIED}`);
+    if (DRY_RUN || !places.length) return;
+    const moving = new Set(plan.moves.map((m) => m.id));
+    const rechecking = new Set(recheck.map((s) => s.design));
+    const what = (f) => (moving.has(f.id) ? `Moved from ${at(f.id)} to ${f.code}, the shop name's slot` : `Slot ${f.code} from the shop name`);
+    const note = (f) => [byId.get(f.id).notes, `${what(f)}, set by plate sync ${today}`].filter(Boolean).join('; ');
+    for (let i = 0; i < places.length; i += CHUNK) {
+        const part = places.slice(i, i + CHUNK);
+        const ids = new Set(part.map((f) => f.id));
+        const sides = recheck.filter((s) => ids.has(s.design)).map((s) => s.id);
+        // One action bundle: a plate is never at its new slot still marked as checked there.
         await api('/apply', 'POST', [
             ['BulkUpdateRecord', 'Printing_Plates', part.map((f) => f.id), {
                 Rack: part.map((f) => f.Rack), Slot: part.map((f) => f.Slot), Notes: part.map(note)
             }],
-            // The plate did not move; its place is now written down.
+            ...(sides.length ? [['BulkUpdateRecord', 'Plate_Sides', sides, {
+                Status: sides.map(() => STATUS.UNVERIFIED), Verified: sides.map(() => false)
+            }]] : []),
+            // The register moved, not the plate: Notes holds the old and new slot.
             ['BulkAddRecord', 'Printing_Plate_Movements', part.map(() => null), {
                 Plate: part.map((f) => f.id), Action: part.map(() => 'MOVED'),
-                Status_After: part.map((f) => byId.get(f.id).status || STATUS.UNVERIFIED),
+                Status_After: part.map((f) => (rechecking.has(f.id) ? STATUS.UNVERIFIED : byId.get(f.id).status || STATUS.UNVERIFIED)),
                 Rack: part.map((f) => f.Rack), Slot: part.map((f) => f.Slot), At: part.map(() => Math.floor(Date.now() / 1000)),
-                Notes: part.map((f) => `Slot ${f.code} from the shop name, set by plate sync ${today}`)
+                Notes: part.map((f) => `${what(f)}, set by plate sync ${today}`)
             }]
         ]);
     }
-    say(`  slots set: ${plan.fills.length}`);
+    say(`  slots set: ${plan.fills.length}; moved: ${plan.moves.length}`);
 };
 
 if (DRY_RUN) { await countPhase(); await slotPhase(); process.exit(0); }
