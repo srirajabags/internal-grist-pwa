@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { entryFields, autoFigures, rowProblems, rowActions, isRowSaved, rowFromFigures, unsavedRows, canFinish, finishActions, enteredFigures } from './printingEntry';
+import { entryFields, autoFigures, rowProblems, rowActions, isRowSaved, rowFromFigures, unsavedRows, canFinish, finishActions, enteredFigures, dutyProgress } from './printingEntry';
 import { MACHINES, singlePress } from './printingMachines';
 
 const cloth = { material: 'NON-WOVEN', bagGsm: '80' };
@@ -135,5 +135,22 @@ describe('enteredFigures — what a finished row shows', () => {
     it('lists only the figures the press records that were filled in', () => {
         expect(enteredFigures(singlePress(1), { subOrders: [dcut], figures: { Printed_Weight_Kg_: 10, Printed_Count: 690, Misprint_Weight_Kg_: 0, Wastage_Weight_Kg_: null } }))
             .toEqual([{ label: 'Printed kg', value: 10 }, { label: 'Misprint kg', value: 0 }, { label: 'Bags', value: 690 }]);
+    });
+});
+
+describe('dutyProgress — kgs completed against the 270 kg of a duty (user, 26 Dec 2026)', () => {
+    const row = (id, kg) => ({ id, subOrders: [dcut], figures: { Printed_Weight_Kg_: kg, Misprint_Weight_Kg_: 5, Wastage_Weight_Kg_: 5 } });
+    const batch = (...jobs) => ({ jobs: jobs.map((outputs, id) => ({ id, outputs })) });
+
+    it('adds up the good kgs of every colour, not misprint or wastage', () => {
+        expect(dutyProgress(singlePress(1), batch([row(1, 100), row(2, 0)], [row(3, 50.5)]))).toEqual({ printed: 150.5, target: 270, left: 119.5, reached: false });
+    });
+
+    it('is reached at 270', () => {
+        expect(dutyProgress(singlePress(3), batch([row(1, 270)]))).toEqual({ printed: 270, target: 270, left: 0, reached: true });
+    });
+
+    it('sets no minimum for a press the user has given none for', () => {
+        expect(dutyProgress(MACHINES.PLASTIC, batch([{ ...row(1, 40), subOrders: [plastic] }]))).toMatchObject({ printed: 40, target: 0, reached: false });
     });
 });

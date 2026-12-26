@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { X, CheckCircle2, Loader2, Pencil, Save } from 'lucide-react';
 import RowCard from './PrintingRowCard';
+import PrintingDutyBar from './PrintingDutyBar';
 import useDesignShots from '../hooks/useDesignShots';
 import { printingSheet } from '../domain/printing/printingSheet';
 import { entryFields, autoFigures, rowProblems, isRowSaved, rowFromFigures, enteredFigures, unsavedRows, canFinish } from '../domain/printing/printingEntry';
@@ -23,7 +24,7 @@ const clearDraft = (job) => {
     try { localStorage.removeItem(draftKey(job)); } catch { /* nothing */ }
 };
 
-const PrintingEntrySheet = ({ machine, job, plates, busy, savingRow, onClose, onSaveRow, onFinish, runSql, getHeaders, getUrl }) => {
+const PrintingEntrySheet = ({ machine, job, progress, plates, busy, savingRow, onClose, onSaveRow, onFinish, runSql, getHeaders, getUrl }) => {
     // Rows in the list's order; an output from before 22 Dec can hold more
     // than one order, and shows its first.
     const sheet = useMemo(() => printingSheet(machine, job.outputs.flatMap((o) => o.subOrders.slice(0, 1))), [machine, job]);
@@ -72,6 +73,10 @@ const PrintingEntrySheet = ({ machine, job, plates, busy, savingRow, onClose, on
                 </div>
             </div>
 
+            <div className="bg-white border-b border-slate-200 px-3 pb-2">
+                <div className="max-w-xl mx-auto"><PrintingDutyBar progress={progress} /></div>
+            </div>
+
             <div className="flex-1 overflow-y-auto p-3 space-y-3 max-w-xl w-full mx-auto">
                 {outputs.map((out) => {
                     const row = rowBySo.get(out.subOrders[0]?.id) || { no: '', shop: out.shop, city: out.city };
@@ -83,7 +88,7 @@ const PrintingEntrySheet = ({ machine, job, plates, busy, savingRow, onClose, on
                     const auto = autoFigures(machine, so, rows[out.id]);
                     const savingThis = savingRow === out.id;
                     return (
-                        <RowCard key={out.id} row={row} pics={shots.get(row.subOrderId)}>
+                        <RowCard key={out.id} row={row} pics={shots.get(row.subOrderId)} done={!editing}>
                             {out.subOrders.length > 1 && (
                                 <p className="text-[11px] text-amber-700">This row holds {out.subOrders.length} orders of this shop — enter them together.</p>
                             )}

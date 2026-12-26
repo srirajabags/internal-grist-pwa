@@ -9,8 +9,8 @@
 //   - the design OK screenshot beside the shop, so the operator sees what the
 //     customer approved (user, 22 Dec 2026)
 //   - the Order ID and the Grist sub-order id (user, 22 Dec 2026)
-//   - sorted by printing colour, then size, so one ink setup covers adjacent
-//     rows (user, 22 Dec 2026)
+//   - sorted by printing colour, then stitching, handle, d-cut, then size, so
+//     one ink setup covers adjacent rows (user, 22 and 26 Dec 2026)
 //   - kgs are the order plus 10% (user, 22 Dec 2026: "10% extra")
 //   - plates: SAME is one plate for both sides, DIFFERENT is two (user,
 //     22 Dec 2026) -- the order's Plate_Count
@@ -158,12 +158,19 @@ const sizeParts = (so) => {
 
 export const printingText = (so) => (isFullDesign(so) ? MULTI_COLOUR : colourKey(so));
 
-// Printing colour, then size as a number -- 9x12 before 10x14, which text
-// would put after -- then shop, so one shop's sizes sit together.
+// Printing colour, then the kind of bag -- stitching, handle, d-cut (user,
+// 26 Dec 2026), any other after -- then size as a number, 9x12 before 10x14,
+// which text would put after, then shop, so one shop's sizes sit together.
+const BAG_TYPES = ['STITCHING', 'HANDLE', 'DCUT'];
+const bagTypeRank = (so) => {
+    const i = BAG_TYPES.indexOf(norm(so?.model));
+    return i < 0 ? BAG_TYPES.length : i;
+};
 export const rowOrder = (a, b) => {
     const [aw, ah] = sizeParts(a);
     const [bw, bh] = sizeParts(b);
     return printingText(a).localeCompare(printingText(b))
+        || bagTypeRank(a) - bagTypeRank(b)
         || aw - bw || ah - bh
         || String(a.shop ?? '').localeCompare(String(b.shop ?? ''))
         || num(a.id) - num(b.id);

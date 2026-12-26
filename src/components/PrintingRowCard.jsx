@@ -2,10 +2,11 @@ import React, { useState } from 'react';
 import { targetText } from '../domain/printing/printingSheet';
 
 // One row as a card, for a phone.
-const RowCard = ({ row, pics = [], children }) => {
+// `done` dulls a finished shop, so the ones still to print stand out (user, 26 Dec 2026).
+const RowCard = ({ row, pics = [], done = false, children }) => {
     const [big, setBig] = useState(null);
     return (
-    <div className="rounded-xl border border-slate-200 bg-white p-3 space-y-2">
+    <div className={`rounded-xl border p-3 space-y-2 ${done ? 'border-slate-200 bg-slate-100 opacity-50 grayscale' : 'border-slate-300 bg-white shadow-sm'}`}>
         <div className="flex items-start gap-2">
             <span className="text-xs font-bold text-slate-400 w-5 shrink-0">{row.no}</span>
             <div className="min-w-0 flex-1">

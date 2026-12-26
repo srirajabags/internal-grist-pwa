@@ -150,3 +150,22 @@ export const enteredFigures = (machine, out) => [
 ]
     .map((f) => ({ label: f.label, value: out?.figures?.[f.column] }))
     .filter((x) => x.value !== null && x.value !== undefined && x.value !== '');
+
+// The least a single colour operator prints in an 8 hour duty (user, 26 Dec
+// 2026). The other presses have no figure yet, so they show their kgs alone.
+export const DUTY_MIN_KG = 270;
+const dutyMinimum = (machine) => (machineKind(machine) === MACHINES.SINGLE ? DUTY_MIN_KG : 0);
+
+// Good kgs only: typed for a weighed bag, worked out for sheets, billed on the
+// stereo. Misprint and wastage do not count towards a duty.
+const printedKgOf = (machine, out) => Number(out?.figures?.[machineKind(machine) === MACHINES.STEREO ? 'Billing_Weight_Kg_' : 'Printed_Weight_Kg_']) || 0;
+
+// The kgs completed in a batch and how many are left to the duty's minimum. A
+// guide for the operator, over the whole batch: when each shop was saved is not
+// recorded, by the user's choice (26 Dec 2026).
+export const dutyProgress = (machine, batch) => {
+    const saved = batch.jobs.filter((j) => !j.modelDesign).flatMap((j) => j.outputs).filter((o) => isRowSaved(machine, o));
+    const printed = Math.round(saved.reduce((t, o) => t + printedKgOf(machine, o), 0) * 100) / 100;
+    const target = dutyMinimum(machine);
+    return { printed, target, left: Math.max(0, Math.round((target - printed) * 100) / 100), reached: target > 0 && printed >= target };
+};

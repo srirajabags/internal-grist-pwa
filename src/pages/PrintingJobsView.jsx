@@ -12,8 +12,9 @@ import { machinesFor, operatorRoleFor, seesMachine, SUPERVISOR_ROLES, canMakeLis
 import PrintingPlanPanel from '../components/PrintingPlanPanel';
 import PrintingListSheet from '../components/PrintingListSheet';
 import PrintingEntrySheet from '../components/PrintingEntrySheet';
+import PrintingDutyBar from '../components/PrintingDutyBar';
 import BoxBagCollectCard from '../components/BoxBagCollectCard';
-import { rowActions, finishActions, isRowSaved, unsavedRows, enteredFigures } from '../domain/printing/printingEntry';
+import { rowActions, finishActions, isRowSaved, unsavedRows, enteredFigures, dutyProgress } from '../domain/printing/printingEntry';
 import { pickList, PLATES_INCHARGE, STATUS, COMPANY_PLATE } from '../domain/printing/printingPlates';
 import {
     companyPlateRecord, companySideFields,
@@ -308,6 +309,8 @@ const BatchDetail = ({ batch, runSql, apply, runSteps, canHandlePlates, canRun, 
     const completing = batch.jobs.find((j) => j.id === completingId) || null;
     const [savingRow, setSavingRow] = useState(null);
     const stage = batchStage(batch);
+    const progress = dutyProgress(batch.machine, batch);
+    const inkJobs = batch.jobs.filter((j) => !j.modelDesign);
 
     // The batch's plates: made for its orders, confirmed for its repeat orders,
     // whatever its jobs already hold, and its shops' others to fall back on.
@@ -404,7 +407,11 @@ const BatchDetail = ({ batch, runSql, apply, runSteps, canHandlePlates, canRun, 
                 <Pill className={STAGE_STYLE[stage]}>{stage}</Pill>
             </Card>
 
-            {batch.jobs.some((j) => !j.modelDesign) && (
+            {inkJobs.some((j) => j.started) && (
+                <div className="sticky top-14 z-[5]"><PrintingDutyBar progress={progress} /></div>
+            )}
+
+            {inkJobs.length > 0 && (
                 <Button variant="secondary" className="w-full" icon={FileText} onClick={() => setShowList(true)}>
                     See the list
                 </Button>
@@ -491,7 +498,7 @@ const BatchDetail = ({ batch, runSql, apply, runSteps, canHandlePlates, canRun, 
                         </div>
                         <div className="divide-y divide-slate-100">
                             {job.outputs.map((out) => (
-                                <div key={out.id} className="px-3 py-2">
+                                <div key={out.id} className={`px-3 py-2 ${!job.modelDesign && isRowSaved(batch.machine, out) ? 'bg-slate-100 opacity-50 grayscale' : ''}`}>
                                     <ShopOutput
                                         shop={out.shop || (job.modelDesign ? `${job.modelDesign} design, for ${plural(out.subOrders.length, 'order')}` : '')}
                                         city={out.city}
@@ -574,6 +581,7 @@ const BatchDetail = ({ batch, runSql, apply, runSteps, canHandlePlates, canRun, 
                 <PrintingEntrySheet
                     machine={batch.machine}
                     job={completing}
+                    progress={progress}
                     plates={completing.plates.map((id) => plateById.get(id)).filter(Boolean)}
                     busy={busy === `complete-${completing.id}`}
                     onClose={() => setCompletingId(null)}

@@ -19,6 +19,7 @@
 // A job cannot start before its plates are out -- there is nothing to print
 // with -- and plates cannot go back while a job is still running on them.
 
+import { rowOrder } from './printingSheet.js';
 import {
     isReusable, kindOfOrder, rackFor, STATUS, afterJobAction, actionProblem, plateActionBundle, designActionBundle,
     ordersServedBy, PLATES_TABLE, SIDES_TABLE, MOVEMENTS_TABLE, COMPANY_PLATE, expiresOn
@@ -276,6 +277,8 @@ export const batchesFromRows = (rows, outputRows = [], subOrders = []) => {
             figures: figuresOf(r)
         });
     }
+    // Every screen of a batch reads its rows in the list's order.
+    for (const list of outputsByJob.values()) list.sort((a, b) => rowOrder(a.subOrders[0] || {}, b.subOrders[0] || {}));
     const byId = new Map();
     for (const r of rows || []) {
         const id = num(r.batch_id);

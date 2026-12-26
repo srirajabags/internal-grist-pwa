@@ -105,11 +105,18 @@ describe('what the row says', () => {
     });
 });
 
-describe('rowOrder — printing colour, then size (user, 22 Dec 2026)', () => {
+describe('rowOrder — printing colour, bag type, size (user, 22 and 26 Dec 2026)', () => {
     const row = (id, ink, w, h) => ({ ...balaji, id, printingColour: `["${ink}"]`, bagW: String(w), bagH: String(h) });
     it('groups the ink, then sizes as numbers', () => {
         const rows = [row(1, 'MAGENTA', 10, 14), row(2, 'BLACK', 16, 20), row(3, 'BLACK', 9, 12), row(4, 'BLACK', 12, 18)];
         expect([...rows].sort(rowOrder).map((r) => r.id)).toEqual([3, 4, 2, 1]);
+    });
+
+    it('puts stitching, then handle, then d-cut inside an ink, before size', () => {
+        const bag = (id, model, ink, w, h) => ({ ...row(id, ink, w, h), model });
+        const rows = [bag(1, 'DCUT', 'BLACK', 9, 12), bag(2, 'HANDLE', 'BLACK', 16, 20), bag(3, 'HANDLE', 'BLACK', 14, 20),
+            { ...bag(4, 'STITCHING', 'BLACK', 16, 18), sheetSize: '16x19' }, bag(5, 'STITCHING', 'RED', 10, 14)];
+        expect(rows.sort(rowOrder).map((r) => r.id)).toEqual([4, 3, 2, 1, 5]);
     });
 });
 
