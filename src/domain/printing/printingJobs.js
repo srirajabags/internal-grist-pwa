@@ -158,13 +158,15 @@ export const treeSql = () => `
 // The outputs with every column they have (op.*), so the figure columns added
 // for the operator's entry (printingEntry.NEW_OUTPUT_COLUMNS) are read once
 // they exist, and the page still loads before they do.
+//
+// Nothing here may be aliased to a name the table already has in any case: SQL
+// ignores case, so `AS shop` beside op.Shop comes back as "shop:1" and the
+// reader finds nothing (first live batch, 26 Dec 2026: every row "Unknown shop").
 export const outputsQuery = (jobIds) => {
     const ids = [...new Set((jobIds || []).map(num).filter(Boolean))];
     if (!ids.length) return null;
     return {
-        sql: `SELECT op.*, op.id, op.Printing_Job AS job_id, op.Customer AS customer, c.Shop_Name AS shop, c.City AS city,
-                     op.Sub_Orders AS sub_orders, op.Printed_Count AS printed_count,
-                     op.Printed_Weight_Kg_ AS printed_kg, op.Misprint_Weight_Kg_ AS misprint_kg
+        sql: `SELECT op.*, op.Printing_Job AS job_id, c.Shop_Name AS customer_shop, c.City AS customer_city
               FROM ${OUTPUTS_TABLE} op LEFT JOIN Customers c ON c.id = op.Customer
               WHERE op.Printing_Job IN (${ids.map(() => '?').join(',')})
               ORDER BY op.id`,
@@ -266,11 +268,11 @@ export const batchesFromRows = (rows, outputRows = [], subOrders = []) => {
     for (const r of outputRows || []) {
         const jobId = num(r.job_id);
         if (!outputsByJob.has(jobId)) outputsByJob.set(jobId, []);
-        const ids = refList(r.sub_orders);
+        const ids = refList(r.Sub_Orders);
         outputsByJob.get(jobId).push({
-            id: num(r.id), customer: num(r.customer), shop: r.shop, city: r.city,
+            id: num(r.id), customer: num(r.Customer), shop: r.customer_shop || r.Shop, city: r.customer_city,
             subOrderIds: ids, subOrders: ids.map((id) => soById.get(id)).filter(Boolean),
-            printedCount: r.printed_count, printedKg: r.printed_kg, misprintKg: r.misprint_kg,
+            printedCount: r.Printed_Count, printedKg: r.Printed_Weight_Kg_, misprintKg: r.Misprint_Weight_Kg_,
             figures: figuresOf(r)
         });
     }

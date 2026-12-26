@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import {
-    queueSql, factoryQueueQuery, subOrderFromRow, batchesFromRows, batchStage, batchProblem, batchFields, batchPlan, jobFields, outputFields,
+    queueSql, outputsQuery, factoryQueueQuery, subOrderFromRow, batchesFromRows, batchStage, batchProblem, batchFields, batchPlan, jobFields, outputFields,
     newDesignRecord, newSideRecords, registrationSides, collectionProblems, collectionBundle, canStart,
     completionProblems, completionActions, canReturnPlates, returnPlan, returnPlanProblems, returnBundle,
     PRINTING_RELEASED_AT
@@ -40,6 +40,20 @@ describe('factoryQueueQuery — by production batch (user, 26 Dec 2026)', () => 
     it('carries the batch date onto the order', () => {
         expect(subOrderFromRow({ id: 1, production_date: 15 }).productionDate).toBe(15);
         expect(subOrderFromRow({ id: 1 }).productionDate).toBeNull();
+    });
+});
+
+describe('outputsQuery — the shops of a batch, as Grist returns them', () => {
+    it('gives no column a name the table already has: SQL would rename it "shop:1" (26 Dec 2026)', () => {
+        // Printing_Job_Outputs' columns on 26 Dec 2026.
+        const columns = ['id', 'manualSort', 'Printing_Job', 'Customer', 'Sub_Orders', 'Printed_Count', 'Printed_Weight_Kg_',
+            'Misprint_Weight_Kg_', 'Shop', 'Order_IDs', 'Output_ID', 'Notes', 'Wastage_Weight_Kg_', 'Sheets_Printed',
+            'Misprint_Bags', 'Rolls_Used', 'Return_Rolls', 'Billing_Weight_Kg_'].map((c) => c.toLowerCase());
+        const { sql } = outputsQuery([3]);
+        expect(sql).toContain('op.*');
+        const aliases = [...sql.matchAll(/ AS (\w+)/g)].map((m) => m[1].toLowerCase());
+        expect(aliases.length).toBeGreaterThan(0);
+        expect(aliases.filter((a) => columns.includes(a))).toEqual([]);
     });
 });
 
@@ -84,7 +98,7 @@ describe('batchesFromRows — batch, jobs, outputs and the orders behind them', 
         { batch_id: 3, machine: 'SINGLE COLOUR', plates_collected: 1, job_id: 9, colours: 'BLACK', sub_orders: '[42]', plates: null },
         { batch_id: 4, machine: 'TWO COLOUR', job_id: null }
     ];
-    const outputs = [{ id: 70, job_id: 8, customer: 7, shop: 'Zara Textiles', sub_orders: '[40,41]', printed_count: 500 }];
+    const outputs = [{ id: 70, job_id: 8, Customer: 7, Shop: 'Zara Textiles', customer_shop: 'Zara Textiles', Sub_Orders: '[40,41]', Printed_Count: 500 }];
     const subOrders = [so({ id: 40 }), so({ id: 41 }), so({ id: 42 })];
     const [b3, b4] = batchesFromRows(rows, outputs, subOrders);
 
