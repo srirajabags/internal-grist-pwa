@@ -1,10 +1,11 @@
-import React, { useMemo, useState } from 'react';
-import { Loader2, Layers, Search, Image, ChevronRight } from 'lucide-react';
+import React, { useEffect, useMemo, useState } from 'react';
+import { Loader2, Layers, RefreshCw, Image, ChevronRight } from 'lucide-react';
 import Card from './Card';
 import Button from './Button';
+import AvailabilityCalendar from './AvailabilityCalendar';
 import DesignShotViewer from './DesignShotViewer';
 import { MACHINES, MACHINE_LIST, SINGLE_PRESSES, AWAITING_RUN, NOT_IN_PRODUCTION } from '../domain/printing/printingMachines';
-import { planMachines, chosenPresses } from '../domain/printing/machinePlan';
+import { planMachines, chosenPresses, waitingByDay, listDay, LISTS_START } from '../domain/printing/machinePlan';
 import { printingSheet, sheetRow, targetText } from '../domain/printing/printingSheet';
 import { proofQuery, latestShotsBySubOrder } from '../domain/printing/finalisationProof';
 import {
@@ -25,10 +26,11 @@ const dateToEpoch = (d) => Date.parse(`${d}T00:00:00Z`) / 1000;
 // and a tap on Design OK shows that order's screenshot; there is no second list
 // screen to go through (user, 23 Dec 2026).
 const PrintingPlanPanel = ({ runSql, apply, runSteps, onCreated, awaiting, getHeaders, getUrl }) => {
-    const [from, setFrom] = useState(daysAgo(3));
+    const [from, setFrom] = useState(LISTS_START);
     const [to, setTo] = useState(daysAgo(0));
-    const [orders, setOrders] = useState(null);
-    const [loading, setLoading] = useState(false);
+    const [anchor, setAnchor] = useState(null); // first tap of a range on the calendar
+    const [waiting, setWaiting] = useState(null); // every order not in a list yet
+    const [loading, setLoading] = useState(true);
     const [error, setError] = useState(null);
     const [presses, setPresses] = useState(1);
     const [skipped, setSkipped] = useState(() => new Set());
@@ -44,9 +46,9 @@ const PrintingPlanPanel = ({ runSql, apply, runSteps, onCreated, awaiting, getHe
         setLoading(true);
         setError(null);
         try {
-            const q = factoryQueueQuery(dateToEpoch(from), dateToEpoch(to));
+            const q = factoryQueueQuery(dateToEpoch(LISTS_START), dateToEpoch(daysAgo(0)));
             const found = (await runSql(q.sql, q.args)).map(subOrderFromRow);
-            setOrders(found);
+            setWaiting(found);
             setSkipped(new Set());
             setChosen(new Set());
             setShots(null);
@@ -61,6 +63,18 @@ const PrintingPlanPanel = ({ runSql, apply, runSteps, onCreated, awaiting, getHe
         } finally {
             setLoading(false);
         }
+    };
+
+    useEffect(() => { load(); }, []); // eslint-disable-line react-hooks/exhaustive-deps
+
+    const counts = useMemo(() => waitingByDay(waiting || []), [waiting]);
+    const orders = useMemo(() => waiting && waiting.filter((so) => { const d = listDay(so); return d >= from && d <= to; }), [waiting, from, to]);
+    // As on the production calendar: a tap picks one day, the next makes a range.
+    const pickDay = (d) => {
+        if (!anchor) { setFrom(d); setTo(d); setAnchor(d); return; }
+        setFrom(d < anchor ? d : anchor);
+        setTo(d < anchor ? anchor : d);
+        setAnchor(null);
     };
 
     const picked = useMemo(() => (orders || []).filter((so) => !skipped.has(so.id)), [orders, skipped]);
@@ -100,7 +114,7 @@ const PrintingPlanPanel = ({ runSql, apply, runSteps, onCreated, awaiting, getHe
         }
         const ok = await runSteps(`Make ${plural(groups.length, 'printing batch')}`, steps);
         setBusy(false);
-        if (ok) { setOrders(null); onCreated(); return; }
+        if (ok) { onCreated(); return; }
         // Some batches may have been made before it stopped: read again, so their
         // orders are not offered a second time.
         await load();
@@ -119,19 +133,21 @@ const PrintingPlanPanel = ({ runSql, apply, runSteps, onCreated, awaiting, getHe
         <div className="space-y-3">
             <Card className="p-3 space-y-3">
                 <p className="text-xs text-slate-500">
-                    Pick the production batch dates and load the orders. Plastic covers have no production batch, so they come by factory date. Each order goes to its press by itself.
+                    Every order not in a list yet, by production batch date, up to the end date. Orders left out of an earlier list are here too. Plastic covers have no production batch, so they come by factory date. Each order goes to its press by itself.
                     Untick anything not printing today, tap a press to check its orders, then tick the presses to make now.
                 </p>
                 <div className="grid grid-cols-2 gap-2">
                     <label className="text-xs text-slate-500">Production batch from
-                        <input type="date" value={from} onChange={(e) => setFrom(e.target.value)} className="mt-1 w-full border border-slate-200 rounded-lg px-2 py-2 text-sm text-slate-800" />
+                        <input type="date" value={from} min={LISTS_START} onChange={(e) => { setFrom(e.target.value || LISTS_START); setAnchor(null); }} className="mt-1 w-full border border-slate-200 rounded-lg px-2 py-2 text-sm text-slate-800" />
                     </label>
                     <label className="text-xs text-slate-500">to
-                        <input type="date" value={to} onChange={(e) => setTo(e.target.value)} className="mt-1 w-full border border-slate-200 rounded-lg px-2 py-2 text-sm text-slate-800" />
+                        <input type="date" value={to} onChange={(e) => { setTo(e.target.value || daysAgo(0)); setAnchor(null); }} className="mt-1 w-full border border-slate-200 rounded-lg px-2 py-2 text-sm text-slate-800" />
                     </label>
                 </div>
-                <Button className="w-full" onClick={load} disabled={loading || !from || !to} icon={loading ? Loader2 : Search}>
-                    {orders ? 'Load again' : 'Load orders'}
+                <AvailabilityCalendar counts={counts} from={from} to={to} minDate={LISTS_START} maxDate={daysAgo(0)} loading={loading} onPick={pickDay}
+                    hint={anchor ? 'Tap another day to make a range.' : 'The number on a day is its orders not in a list yet.'} />
+                <Button variant="secondary" className="w-full" onClick={load} disabled={loading} icon={loading ? Loader2 : RefreshCw}>
+                    {loading ? 'Loading orders' : 'Load again'}
                 </Button>
                 {error && <p className="text-sm text-rose-600">{error}</p>}
                 <div>

@@ -49,6 +49,8 @@ const WANTED = [
     ['Printing_Job_Outputs', FIGURES, OPERATOR, '+U'],
     ['Printing_Job_Batches', 'Plates_Collected,Plates_Returned', PLATES, '+U'],
     ['Printing_Jobs', 'Plates', PLATES, '+U'],
+    // An order whose plate is not there leaves the job for the next list.
+    ['Printing_Jobs', 'Sub_Orders', `${PLATES} and not rec.Printing_Started`, '+U'],
     ['Printing_Plates', '*', PLATES, '+C'],
     ['Printing_Plates', 'Last_Used_On,Orders', PLATES, '+U'],
     ['Customer_Conversations', 'Notes,Screenshots,Medium', `(${OPERATOR} or ${MAKER}) and "FINALISED DESIGN" in rec.Outcomes`, '+R']

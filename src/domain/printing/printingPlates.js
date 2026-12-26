@@ -277,6 +277,21 @@ export const platesForSubOrder = (so, plates) => {
     return shortlist.length ? shortlist[0].plates : [];
 };
 
+// The same plates as the pick list, a row per order, which is what is ticked off
+// at the racks (user, 26 Dec 2026). A plate two orders share shows on both. In
+// walking order: rack, then slot; orders with no plate yet come last.
+export const collectionRows = (jobs, plates) => {
+    const rows = [];
+    for (const job of jobs || []) {
+        if (job.modelDesign) { rows.push({ key: `job-${job.id}`, job, so: null, plates: companyPlatesFor(job.modelDesign, plates) }); continue; }
+        for (const so of job.subOrders || []) rows.push({ key: `${job.id}-${so.id}`, job, so, plates: platesForSubOrder(so, plates) });
+    }
+    const rack = (r) => (r.plates.length ? norm(r.plates[0].rack) : '\uffff');
+    const slot = (r) => slotNumber(r.plates[0]?.slot) ?? Infinity;
+    const at = (a, b) => (a === b ? 0 : a < b ? -1 : 1);
+    return rows.sort((a, b) => at(rack(a), rack(b)) || at(slot(a), slot(b)) || num(a.so?.id) - num(b.so?.id));
+};
+
 // The pick list for a batch, in walking order: rack, then slot, then plate.
 // A job is one shop's orders in one colour, so its plates are those of each of
 // its orders, each taken once. Every order with no plate to pick is flagged

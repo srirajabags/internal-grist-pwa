@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { entryFields, autoFigures, rowProblems, rowActions, isRowSaved, rowFromFigures, unsavedRows, canFinish, finishActions, enteredFigures, dutyProgress } from './printingEntry';
+import { entryFields, autoFigures, rowPlates, plateStatusActions, rowProblems, rowActions, isRowSaved, rowFromFigures, unsavedRows, canFinish, finishActions, enteredFigures, dutyProgress } from './printingEntry';
 import { MACHINES, singlePress } from './printingMachines';
 
 const cloth = { material: 'NON-WOVEN', bagGsm: '80' };
@@ -152,5 +152,22 @@ describe('dutyProgress — kgs completed against the 270 kg of a duty (user, 26 
 
     it('sets no minimum for a press the user has given none for', () => {
         expect(dutyProgress(MACHINES.PLASTIC, batch([{ ...row(1, 40), subOrders: [plastic] }]))).toMatchObject({ printed: 40, target: 0, reached: false });
+    });
+});
+
+describe('plate status — said shop by shop with the figures (user, 26 Dec 2026)', () => {
+    const plate = (id, sourceSubOrder) => ({ id, designId: id, sourceSubOrder, status: 'ISSUED' });
+    const plates = [plate(5, 1), plate(6, 2), plate(7, 1)];
+    const job = { id: 8, plates: [5, 6], damagedPlates: [6] };
+
+    it('asks a shop about its own plates, of those the job was given', () => {
+        expect(rowPlates(job, { subOrders: [dcut] }, plates).map((p) => p.id)).toEqual([5]);
+        expect(rowPlates(job, { subOrders: [handle] }, plates).map((p) => p.id)).toEqual([6]);
+    });
+
+    it('writes the job\'s damaged plates only when they changed', () => {
+        expect(plateStatusActions(job, [6])).toEqual([]);
+        expect(plateStatusActions(job, [6, 5, 99])).toEqual([['UpdateRecord', 'Printing_Jobs', 8, { Damaged_Plates: ['L', 5, 6] }]]);
+        expect(plateStatusActions(job, [])).toEqual([['UpdateRecord', 'Printing_Jobs', 8, { Damaged_Plates: ['L'] }]]);
     });
 });

@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { planMachines, shareInks, pressCount, movedTo, chosenPresses } from './machinePlan';
+import { planMachines, shareInks, pressCount, movedTo, chosenPresses, waitingByDay, listDay } from './machinePlan';
 import { MACHINES, singlePress } from './printingMachines';
 
 // Pieces orders, so each one's work is plain: qty x 1.1 bags.
@@ -114,5 +114,22 @@ describe('byProduction — the lists follow the production batches (user, 26 Dec
         const plan = planMachines([cover, boxBag], { byProduction: true });
         expect(machinesOf(plan)).toEqual({ [MACHINES.PLASTIC]: [3], [MACHINES.SCREEN]: [4] });
         expect(plan.held).toEqual([]);
+    });
+});
+
+describe('waitingByDay — orders not in a list yet, on the calendar (user, 26 Dec 2026)', () => {
+    const day = (d) => Date.parse(`${d}T00:00:00Z`) / 1000;
+
+    it('goes by the production batch, and by factory date only for plastic', () => {
+        expect(listDay({ productionDate: day('2026-12-19'), factoryDate: day('2026-12-07') })).toBe('2026-12-19');
+        expect(listDay({ productionDate: null, factoryDate: day('2026-12-17') })).toBe('2026-12-17');
+        expect(listDay({})).toBe('');
+    });
+
+    it('counts only what a press can print', () => {
+        const at = { productionDate: day('2026-12-19') };
+        const orders = [so(1, 'RED', at), so(2, 'BLUE', at), so(3, 'RED', { ...at, print: 'NO PRINT' }), so(4, 'RED', { ...at, model: 'MISPRINT' }),
+            so(5, 'RED', { factoryDate: day('2026-12-19') }), so(6, 'RED', { material: 'PLASTIC', model: 'DCUT', factoryDate: day('2026-12-18') })];
+        expect(Object.fromEntries(waitingByDay(orders))).toEqual({ '2026-12-19': 2, '2026-12-18': 1 });
     });
 });

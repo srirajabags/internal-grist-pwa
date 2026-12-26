@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import {
-    STATUS, isReusable, kindOfOrder, expiry, expiresOn, isExpired, rackFor, plateFits, canDo, actionProblem, plateActionBundle, designActionBundle, afterJobAction, platesForSubOrder, ordersServedBy, pickList, repeatCandidates, repeatShortlist, isCheckOnly, CHECKER_ACTIONS
+    STATUS, isReusable, kindOfOrder, expiry, expiresOn, isExpired, rackFor, plateFits, canDo, actionProblem, plateActionBundle, designActionBundle, afterJobAction, platesForSubOrder, ordersServedBy, pickList, collectionRows, repeatCandidates, repeatShortlist, isCheckOnly, CHECKER_ACTIONS
 } from './printingPlates';
 
 describe('isReusable — which plates are kept (user, 1 Nov 2026)', () => {
@@ -340,5 +340,15 @@ describe('isCheckOnly — who may only check plates', () => {
             expect(bundle.map((a) => a[1])).toEqual(['Plate_Sides', 'Printing_Plate_Movements']);
             expect(['Status', 'Issued_To_Job', 'Verified']).toEqual(expect.arrayContaining(Object.keys(bundle[0][3])));
         }
+    });
+});
+
+describe('collectionRows — a row to tick for each shop (user, 26 Dec 2026)', () => {
+    const plate = (id, rack, slot, sourceSubOrder) => ({ id, designId: id, rack, slot, sourceSubOrder, status: STATUS.IN_RACK });
+
+    it('gives every order a row in rack order, shared plates on both, new plates last', () => {
+        const plates = [plate(1, 'G', 372, 10), plate(2, 'A', 278, 11)];
+        const rows = collectionRows([{ id: 7, subOrders: [{ id: 12 }, { id: 10 }, { id: 11 }, { id: 13, reusedPlates: [1] }] }], plates);
+        expect(rows.map((r) => [r.so.id, r.plates.map((p) => p.id)])).toEqual([[11, [2]], [10, [1]], [13, [1]], [12, []]]);
     });
 });

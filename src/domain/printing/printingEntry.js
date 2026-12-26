@@ -25,6 +25,7 @@
 
 import { machineKind, MACHINES } from './printingMachines.js';
 import { OUTPUTS_TABLE, JOBS_TABLE } from './printingJobs.js';
+import { platesForSubOrder } from './printingPlates.js';
 import { bagsFromKg, kgFromSheets, SHEETS_PER_BAG } from './printingSheet.js';
 
 const F = {
@@ -116,6 +117,23 @@ export const rowActions = (machine, out, row) => [
         ...autoFigures(machine, orderOf(out), row).map((f) => [f.column, f.value ?? 0])
     ])]
 ];
+
+// The plates a shop's row was printed with, for its plate status (user, 26 Dec
+// 2026: the operator says it is damaged while entering the figures). Only plates
+// the job was given; two orders can share one, and then share its status.
+export const rowPlates = (job, out, plates) => {
+    const ids = new Set(job?.plates || []);
+    const own = (out?.subOrders || []).flatMap((so) => platesForSubOrder(so, plates)).filter((p) => ids.has(p.id));
+    return [...new Map(own.map((p) => [p.id, p])).values()];
+};
+
+// The job's damaged plates, written with the shop that reported a change. They
+// are retired when the plates go back (returnPlan).
+export const plateStatusActions = (job, damaged) => {
+    const now = [...new Set(damaged)].filter((id) => (job?.plates || []).includes(id)).sort((a, b) => a - b);
+    const before = [...(job?.damagedPlates || [])].sort((a, b) => a - b);
+    return now.join() === before.join() ? [] : [['UpdateRecord', JOBS_TABLE, job.id, { Damaged_Plates: ['L', ...now] }]];
+};
 
 // Whether a row has been saved. Grist gives an untouched number column 0, so
 // only the main figure can tell: a saved one is never 0 (fieldProblem).

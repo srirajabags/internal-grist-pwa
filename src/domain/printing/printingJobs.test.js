@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import {
     queueSql, outputsQuery, factoryQueueQuery, subOrderFromRow, batchesFromRows, batchStage, batchProblem, batchFields, batchPlan, jobFields, outputFields,
-    newDesignRecord, newSideRecords, registrationSides, collectionProblems, collectionBundle, canStart,
+    newDesignRecord, newSideRecords, registrationSides, collectionProblems, collectionBundle, withOrders, leaveForNextList, canStart,
     completionProblems, completionActions, canReturnPlates, returnPlan, returnPlanProblems, returnBundle,
     PRINTING_RELEASED_AT
 } from './printingJobs';
@@ -216,6 +216,37 @@ describe('plate collection', () => {
     it('counts picking an unchecked plate as checking it', () => {
         const [[, , , fields]] = collectionBundle({ id: 3 }, [{ job, plate: { ...inRack, status: STATUS.UNVERIFIED } }]);
         expect(fields.Verified).toBe(true);
+    });
+});
+
+describe('plates not available — the order goes to the next list (user, 26 Dec 2026)', () => {
+    const jobs = [
+        { id: 8, subOrders: [so({ id: 40 }), so({ id: 41 })] },
+        { id: 9, subOrders: [so({ id: 42 })] },
+        { id: 10, subOrders: [so({ id: 43 })] }
+    ];
+    const kept = new Set([40, 43]);
+
+    it('takes the unticked orders out of their jobs, and touches no other job', () => {
+        expect(leaveForNextList(jobs, kept)).toEqual([
+            ['UpdateRecord', 'Printing_Jobs', 8, { Sub_Orders: ['L', 40] }],
+            ['UpdateRecord', 'Printing_Jobs', 9, { Sub_Orders: ['L'] }]
+        ]);
+        expect(leaveForNextList(jobs, new Set([40, 41, 42, 43]))).toEqual([]);
+    });
+
+    it('collects plates for the ticked orders only', () => {
+        expect(withOrders(jobs, kept).map((j) => [j.id, j.subOrders.map((x) => x.id)])).toEqual([[8, [40]], [10, [43]]]);
+    });
+
+    it('shows the batch without them, though their rows stay in Grist', () => {
+        const rows = [
+            { batch_id: 3, machine: 'SINGLE COLOUR OFFSET 2', job_id: 8, colours: 'RED', sub_orders: '[40]' },
+            { batch_id: 3, machine: 'SINGLE COLOUR OFFSET 2', job_id: 9, colours: 'BLUE', sub_orders: null }
+        ];
+        const outputs = [[70, 8, 40], [71, 8, 41], [72, 9, 42]].map(([id, job_id, order]) => ({ id, job_id, Sub_Orders: `[${order}]` }));
+        const [batch] = batchesFromRows(rows, outputs, [so({ id: 40 }), so({ id: 41 }), so({ id: 42 })]);
+        expect(batch.jobs.map((j) => [j.id, j.outputs.map((o) => o.id)])).toEqual([[8, [70]]]);
     });
 });
 

@@ -266,10 +266,15 @@ export const subOrderFromRow = (r) => ({
 export const batchesFromRows = (rows, outputRows = [], subOrders = []) => {
     const soById = new Map((subOrders || []).map((so) => [so.id, so]));
     const outputsByJob = new Map();
+    // An order whose plate was not there leaves its job (leaveForNextList) while
+    // its row stays in Grist; it is no longer part of the batch.
+    const jobOrders = new Map((rows || []).filter((r) => r.job_id != null).map((r) => [num(r.job_id), new Set(refList(r.sub_orders))]));
+    const modelJobs = new Set((rows || []).filter((r) => String(r.model_design || '').trim()).map((r) => num(r.job_id)));
     for (const r of outputRows || []) {
         const jobId = num(r.job_id);
         if (!outputsByJob.has(jobId)) outputsByJob.set(jobId, []);
         const ids = refList(r.Sub_Orders);
+        if (!modelJobs.has(jobId) && ids.length && !ids.some((id) => jobOrders.get(jobId)?.has(id))) continue;
         outputsByJob.get(jobId).push({
             id: num(r.id), customer: num(r.Customer), shop: r.customer_shop || r.Shop, city: r.customer_city,
             subOrderIds: ids, subOrders: ids.map((id) => soById.get(id)).filter(Boolean),
@@ -291,6 +296,8 @@ export const batchesFromRows = (rows, outputRows = [], subOrders = []) => {
         }
         if (r.job_id == null) continue;
         const ids = refList(r.sub_orders);
+        // Every order of the ink went to the next list: nothing left to print.
+        if (!ids.length && !modelJobs.has(num(r.job_id))) continue;
         byId.get(id).jobs.push({
             id: num(r.job_id), colours: r.colours || '',
             subOrderIds: ids, subOrders: ids.map((x) => soById.get(x)).filter(Boolean),
@@ -462,6 +469,19 @@ export const collectionBundle = (batch, lines, newPlates = []) => {
     actions.push(['UpdateRecord', BATCHES_TABLE, batch.id, { Plates_Collected: true }]);
     return actions;
 };
+
+// The batch as it is after collecting: only the orders whose plates were ticked.
+export const withOrders = (jobs, keptIds) => (jobs || [])
+    .map((job) => (job.modelDesign ? job : { ...job, subOrders: job.subOrders.filter((so) => keptIds.has(so.id)) }))
+    .filter((job) => job.modelDesign || job.subOrders.length);
+
+// Orders whose plates are not available leave their job, which is what puts them
+// back among the orders waiting for a list (factoryQueueQuery reads the jobs'
+// Sub_Orders). Their row stays behind in Grist as the record that they were
+// listed (user, 26 Dec 2026).
+export const leaveForNextList = (jobs, keptIds) => (jobs || [])
+    .filter((job) => !job.modelDesign && job.subOrders.some((so) => !keptIds.has(so.id)))
+    .map((job) => ['UpdateRecord', JOBS_TABLE, job.id, { Sub_Orders: refs(job.subOrders.filter((so) => keptIds.has(so.id)).map((so) => so.id)) }]);
 
 // ---- 3. jobs ---------------------------------------------------------------
 

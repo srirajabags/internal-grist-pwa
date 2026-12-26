@@ -111,6 +111,28 @@ export const planMachines = (subOrders, opts = {}) => {
     return { machines, held, presses };
 };
 
+// Lists in the app start with the 16 Dec 2026 production batches; everything
+// before was printed off paper, though Grist still shows it waiting.
+export const LISTS_START = '2026-12-16';
+
+// The day an order is picked by: its production batch's, or its factory date
+// when it has none. Grist dates are midnight UTC.
+export const listDay = (so) => {
+    const at = num(so?.productionDate || so?.factoryDate);
+    return at ? new Date(at * 1000).toISOString().slice(0, 10) : '';
+};
+
+// How many orders wait to be printed on each day, for the calendar. Plain,
+// misprint and uncut orders are not waiting for a press.
+export const waitingByDay = (subOrders) => {
+    const counts = new Map();
+    for (const so of planMachines(subOrders, { byProduction: true }).machines.flatMap((m) => m.subOrders)) {
+        const day = listDay(so);
+        counts.set(day, (counts.get(day) || 0) + 1);
+    }
+    return counts;
+};
+
 // The presses to make batches for now: only the ones the person ticked. The
 // lists of a date range need not all be made together (user, 25 Dec 2026); an
 // order on a press left out gets no batch, so it is offered again next time.

@@ -12,10 +12,11 @@ import { machinesFor, operatorRoleFor, seesMachine, SUPERVISOR_ROLES, canMakeLis
 import PrintingPlanPanel from '../components/PrintingPlanPanel';
 import PrintingListSheet from '../components/PrintingListSheet';
 import PrintingEntrySheet from '../components/PrintingEntrySheet';
+import PlatesToCollect from '../components/PlatesToCollect';
 import PrintingDutyBar from '../components/PrintingDutyBar';
 import BoxBagCollectCard from '../components/BoxBagCollectCard';
-import { rowActions, finishActions, isRowSaved, unsavedRows, enteredFigures, dutyProgress } from '../domain/printing/printingEntry';
-import { pickList, PLATES_INCHARGE, STATUS, COMPANY_PLATE } from '../domain/printing/printingPlates';
+import { rowActions, plateStatusActions, finishActions, isRowSaved, unsavedRows, enteredFigures, dutyProgress } from '../domain/printing/printingEntry';
+import { pickList, PLATES_INCHARGE } from '../domain/printing/printingPlates';
 import {
     companyPlateRecord, companySideFields,
     runCompletionProblems, runCompletionActions, runSplit, MODEL_RUN_MACHINE
@@ -25,7 +26,7 @@ import { plateLabel, positionText } from '../domain/printing/plateSets';
 import {
     treeSql, outputsQuery, subOrdersQuery, platesQuery, plateFromRow, subOrderFromRow, batchesFromRows,
     batchStage, newDesignRecord, registrationSides, collectionProblems,
-    collectionBundle, canStart, canReturnPlates, returnPlan,
+    collectionBundle, withOrders, leaveForNextList, canStart, canReturnPlates, returnPlan,
     returnPlanProblems, returnBundle, BATCHES_TABLE, JOBS_TABLE, OUTPUTS_TABLE
 } from '../domain/printing/printingJobs';
 
@@ -334,13 +335,15 @@ const BatchDetail = ({ batch, runSql, apply, runSteps, canHandlePlates, canRun, 
     // eslint-disable-next-line react-hooks/exhaustive-deps
     useEffect(() => { loadPlates(); }, [batch]);
 
-    const pick = useMemo(() => pickList(batch.jobs, plates), [batch, plates]);
-    const blockers = collectionProblems(pick.lines);
     const plan = useMemo(() => returnPlan(batch, plates), [batch, plates]);
     const planProblems = returnPlanProblems(plan);
     const plateById = new Map(plates.map((p) => [p.id, p]));
 
-    const collect = async () => {
+    const pickOf = (keptIds) => pickList(withOrders(batch.jobs, keptIds), plates);
+    const shortOf = (keptIds) => pickOf(keptIds).short.map(({ set }) => `${set.lead.rackCode || set.lead.plateNo} · ${set.lead.shop || 'this design'}: ${set.gaps.map((g) => `${positionText(g.plate) || 'its plate'} is ${String(g.plate.status).toLowerCase()}`).join(', ')}, with no new plate made yet. Record the new plate on Printing Plates before running this design.`);
+
+    const collect = async (keptIds) => {
+        const pick = pickOf(keptIds);
         setBusy('collect');
         const newPlates = [];
         const steps = [];
@@ -355,9 +358,10 @@ const BatchDetail = ({ batch, runSql, apply, runSteps, canHandlePlates, canRun, 
                 sideIds.forEach((plateId, i) => newPlates.push({ ...owners[i], plateId }));
             }]);
         }
-        steps.push(['Take the plates out and mark the batch collected', () => apply(collectionBundle(batch, pick.lines, newPlates))]);
-        await runSteps(`Collect plates for ${batch.name}`, steps);
+        steps.push(['Take the plates out and mark the batch collected', () => apply([...leaveForNextList(batch.jobs, keptIds), ...collectionBundle(batch, pick.lines, newPlates)])]);
+        const ok = await runSteps(`Collect plates for ${batch.name}`, steps);
         setBusy(null);
+        return ok;
     };
 
     const start = async (job) => {
@@ -381,10 +385,10 @@ const BatchDetail = ({ batch, runSql, apply, runSteps, canHandlePlates, canRun, 
     };
 
     // One shop's figures, saved as soon as that shop is printed.
-    const saveRow = async (job, out, row) => {
+    const saveRow = async (job, out, row, damaged) => {
         setSavingRow(out.id);
         const ok = await runSteps(`Save ${out.shop || 'the shop'}`, [
-            ['Save the figures', () => apply(rowActions(batch.machine, out, row))]
+            ['Save the figures', () => apply([...rowActions(batch.machine, out, row), ...plateStatusActions(job, damaged)])]
         ]);
         setSavingRow(null);
         return ok;
@@ -433,45 +437,9 @@ const BatchDetail = ({ batch, runSql, apply, runSteps, canHandlePlates, canRun, 
 
             {/* 1. plates out */}
             {!batch.platesCollected && (
-                <Card className="p-3 space-y-2">
-                    <div className="flex items-center gap-2 font-semibold text-slate-800"><Tag size={16} /> Plates to collect</div>
-                    {pick.lines.length === 0 && pick.missing.length === 0 && <p className="text-sm text-slate-500">No plates found.</p>}
-                    <div className="divide-y divide-slate-100">
-                        {pick.lines.map(({ job, so, plate }) => (
-                            <div key={`${job.id}-${plate.id}`} className="py-2 flex items-center gap-3">
-                                <div className="w-20 shrink-0">
-                                    <div className="text-base font-bold text-rose-700 tabular-nums">{plate.rackCode || plate.rack || (plate.plateType === COMPANY_PLATE ? 'Company' : '?')}</div>
-                                    {plate.plateNo && <div className="text-[11px] text-slate-400 tabular-nums">{plate.plateNo}</div>}
-                                </div>
-                                <div className="min-w-0 flex-1">
-                                    <div className="text-sm font-semibold text-slate-800">{[designText(plate), positionText(plate)].filter(Boolean).join(' · ')}</div>
-                                    <div className="text-xs text-slate-500 truncate">{so ? so.shop : 'Company plate'} · {job.colours}</div>
-                                </div>
-                                {plate.status !== STATUS.IN_RACK && <Pill className="text-amber-700 bg-amber-50 ring-amber-200">{plate.status}</Pill>}
-                            </div>
-                        ))}
-                    </div>
-                    {pick.missing.length > 0 && (
-                        <div className="p-2 rounded-lg bg-sky-50 text-sky-800 text-xs">
-                            {plural(pick.missing.length, 'order')} have no plate in the register yet — new designs, fresh from the vendor.
-                            Their plates are registered as you collect them: {[...new Set(pick.missing.map(({ job, so }) => (so ? so.shop : `${job.modelDesign} company plate`)))].join(', ')}.
-                        </div>
-                    )}
-                    {pick.short.map(({ set }) => (
-                        <div key={set.key} className="p-2 rounded-lg bg-amber-50 text-amber-800 text-xs">
-                            {set.lead.rackCode || set.lead.plateNo} · {set.lead.shop || 'this design'}: {set.gaps.map((g) => `${positionText(g.plate) || 'its plate'} is ${String(g.plate.status).toLowerCase()}`).join(', ')}, with no new plate made yet.
-                            Record the new plate on Printing Plates before running this design.
-                        </div>
-                    ))}
-                    {blockers.map((b) => <p key={b} className="text-xs text-rose-600">{b}</p>)}
-                    {canHandlePlates ? (
-                        <Button className="w-full" disabled={Boolean(busy) || blockers.length > 0} onClick={collect} icon={busy === 'collect' ? Loader2 : PackageCheck}>
-                            Plates collected
-                        </Button>
-                    ) : (
-                        <p className="text-xs text-slate-500">The plates incharge collects these.</p>
-                    )}
-                </Card>
+                <PlatesToCollect key={batch.id} batch={batch} plates={plates} canHandle={canHandlePlates} busy={busy}
+                    problemsFor={(keptIds) => collectionProblems(pickOf(keptIds).lines)} shortFor={shortOf} onCollect={collect}
+                    runSql={runSql} getHeaders={getHeaders} getUrl={getUrl} />
             )}
 
             {/* 2. jobs: one per ink colour, each with its shops */}
@@ -586,7 +554,7 @@ const BatchDetail = ({ batch, runSql, apply, runSteps, canHandlePlates, canRun, 
                     busy={busy === `complete-${completing.id}`}
                     onClose={() => setCompletingId(null)}
                     savingRow={savingRow}
-                    onSaveRow={(out, row) => saveRow(completing, out, row)}
+                    onSaveRow={(out, row, damaged) => saveRow(completing, out, row, damaged)}
                     onFinish={(damaged) => complete(completing, { damaged })}
                     runSql={runSql} getHeaders={getHeaders} getUrl={getUrl}
                 />
