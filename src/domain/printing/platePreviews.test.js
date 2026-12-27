@@ -6,7 +6,7 @@
 // and 30548 (English side, the "B" file), each a RAR with one TIFF inside.
 
 import { describe, it, expect } from 'vitest';
-import { fileKind, artworksIn, fileSources, candidateFiles, pictureActions, needsPictures, pictureName } from './platePreviews';
+import { fileKind, artworksIn, fileSources, rowFiles, candidateFiles, pictureActions, needsPictures, pictureName } from './platePreviews';
 import { plateSets } from './plateSets';
 import { STATUS } from './printingPlates';
 
@@ -50,6 +50,19 @@ describe('which files a design\'s pictures are made from', () => {
 
     it('takes two TIFFs for two plates, leaving out the customer mock-up and anything unreadable', () => {
         expect(candidateFiles(2, [[1, 3, 2, 4]], meta)).toEqual([{ ids: [1, 2], needsLook: false }]);
+    });
+
+    it('counts a file that is both an attachment and in WorkDrive once, and keeps files that are only in one', () => {
+        const both = {
+            1: { fileName: 'a.tif', fileSize: 100 }, 2: { fileName: 'b.tif', fileSize: 200 }, 3: { fileName: 'a.tif', fileSize: 999 },
+            [-7]: { fileName: 'a.tif', fileSize: 5, originalSize: 100 }, [-8]: { fileName: 'c.tif', fileSize: 6, originalSize: 300 }
+        };
+        expect(rowFiles([1, 2], [-7], both)).toEqual([2, -7]);
+        expect(rowFiles([1], [-7, -8], both)).toEqual([-7, -8]);
+        expect(rowFiles([3], [-7], both)).toEqual([3, -7]); // same name, another file
+        expect(rowFiles([1], [], both)).toEqual([1]);
+        expect(rowFiles([], [-8], both)).toEqual([-8]);
+        expect(candidateFiles(2, fileSources({ plateOrder: rowFiles([1, 2], [-7], both) }), both)).toEqual([{ ids: [2, -7], needsLook: false }]);
     });
 
     it('does not take one TIFF for a two-colour design\'s two plates', () => {

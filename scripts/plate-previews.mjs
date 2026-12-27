@@ -31,6 +31,11 @@
 // through Grist itself (fine for a run on a laptop). Either way the bytes must
 // hash to the file's name: Grist names a stored file after its SHA-1.
 //
+// Files uploaded to WorkDrive (Design_Files, since 28 Dec 2026): a TIFF's saved
+// preview picture in Grist is used, a few hundred KB instead of the whole file.
+// Archives, and TIFFs without a picture, are fetched from WorkDrive, which needs
+// ZOHO_CLIENT_ID, ZOHO_CLIENT_SECRET and ZOHO_REFRESH_TOKEN.
+//
 //   --probe <fileIdent>: list the Bucket's buckets and find that file's key,
 //   to learn S3_BUCKET and S3_KEY_PREFIX. Reads nothing from Grist.
 
@@ -43,7 +48,7 @@ import { createHash } from 'node:crypto';
 import { s3Client } from './lib/s3.mjs';
 import { plateSets } from '../src/domain/printing/plateSets.js';
 import { plateFromRow, SIDE_COLUMNS, SIDES_FROM } from '../src/domain/printing/printingJobs.js';
-import { fileKind, artworksIn, fileSources, candidateFiles, pictureActions, needsPictures, pictureName } from '../src/domain/printing/platePreviews.js';
+import { fileKind, artworksIn, fileSources, rowFiles, candidateFiles, pictureActions, needsPictures, pictureName } from '../src/domain/printing/platePreviews.js';
 
 const run = promisify(execFile);
 const DOC_ID = '8vRFY3UUf4spJroktByH4u';
@@ -134,21 +139,46 @@ if (!sets.length) process.exit(0);
 
 // 2. Their files.
 const subOrders = [...new Set(sets.map((s) => s.lead.sourceSubOrder).filter(Boolean))];
+const filesOf = async (table, column, designColumn, subOrder, where = '1') => {
+    const has = (c) => `(json_valid(${c}) AND ${c} <> '[]')`;
+    return sqlIn(`SELECT ${subOrder} AS so, ${column} AS f, ${designColumn} AS d FROM ${table}
+        WHERE ${where} AND (${has(column)} OR ${has(designColumn)}) AND ${subOrder} IN (?)`, subOrders);
+};
+const plateOrderRows = await filesOf('Plate_Orders', 'TIFF_File', 'Design_Files', 'Sub_Order_in_Context');
+const designerTaskRows = await filesOf('Designer_Tasks', 'Files', 'Design_Files', 'Sub_Order', "Task_Type = 'TIFF FILE'");
+const oldTiffRows = await filesOf('Sub_Orders', 'Old_TIFF_File', 'Old_Design_Files', 'id');
+const allRows = [...plateOrderRows, ...designerTaskRows, ...oldTiffRows];
+
+const metaById = {};
+const attachments = async (ids) => (await sqlIn('SELECT id, fileName, fileSize, fileIdent FROM _grist_Attachments WHERE id IN (?)', ids))
+    .map((r) => [r.id, { fileName: r.fileName, fileSize: Number(r.fileSize) || 0, fileIdent: r.fileIdent || '' }]);
+Object.assign(metaById, Object.fromEntries(await attachments([...new Set(allRows.flatMap((r) => list(r.f)))])));
+// Design files go under their id made negative. One still uploading has no link yet.
+const design = (await sqlIn('SELECT id, File_Name, Size_Bytes, MD5, WorkDrive_Link, Preview FROM Design_Files WHERE id IN (?)', [...new Set(allRows.flatMap((r) => list(r.d)))]))
+    .map((r) => ({ ...r, file: (String(r.WorkDrive_Link || '').match(/workdrive\.zoho\.in\/file\/([A-Za-z0-9]{20,64})$/) || [])[1] }))
+    .filter((r) => r.file);
+const previews = Object.fromEntries(await attachments(design.map((r) => list(r.Preview)[0]).filter(Boolean)));
+for (const r of design) {
+    const picture = fileKind(r.File_Name) === 'print' ? previews[list(r.Preview)[0]] : null;
+    const size = Number(r.Size_Bytes) || 0;
+    metaById[-r.id] = {
+        fileName: r.File_Name, originalSize: size, fileSize: picture ? picture.fileSize : size,
+        workdrive: r.file, md5: r.MD5, picture: picture ? { id: list(r.Preview)[0], ...picture } : null
+    };
+}
+// The fullest row of each sub-order.
 const longest = (rowsOf) => {
     const m = new Map();
     for (const r of rowsOf) {
-        const f = list(r.f);
+        const f = rowFiles(list(r.f), list(r.d).map((id) => -id).filter((id) => metaById[id]), metaById);
         if (f.length > (m.get(r.so) || []).length) m.set(r.so, f);
     }
     return m;
 };
-const plateOrder = longest(await sqlIn('SELECT Sub_Order_in_Context AS so, TIFF_File AS f FROM Plate_Orders WHERE TIFF_File IS NOT NULL AND Sub_Order_in_Context IN (?)', subOrders));
-const designerTask = longest(await sqlIn(`SELECT Sub_Order AS so, Files AS f FROM Designer_Tasks WHERE Task_Type = 'TIFF FILE' AND Files IS NOT NULL AND Sub_Order IN (?)`, subOrders));
-const oldTiff = longest(await sqlIn('SELECT id AS so, Old_TIFF_File AS f FROM Sub_Orders WHERE Old_TIFF_File IS NOT NULL AND id IN (?)', subOrders));
+const plateOrder = longest(plateOrderRows);
+const designerTask = longest(designerTaskRows);
+const oldTiff = longest(oldTiffRows);
 const sourcesOf = (so) => fileSources({ plateOrder: plateOrder.get(so), designerTask: designerTask.get(so), oldTiff: oldTiff.get(so) });
-const allIds = [...new Set(subOrders.flatMap((so) => sourcesOf(so).flat()))];
-const metaById = Object.fromEntries((await sqlIn('SELECT id, fileName, fileSize, fileIdent FROM _grist_Attachments WHERE id IN (?)', allIds))
-    .map((r) => [r.id, { fileName: r.fileName, fileSize: Number(r.fileSize) || 0, fileIdent: r.fileIdent || '' }]));
 
 const plans = sets.map((set) => ({ set, candidates: candidateFiles(set.expected, sourcesOf(set.lead.sourceSubOrder), metaById) }));
 const doable = plans.filter((p) => p.candidates.length);
@@ -173,8 +203,30 @@ if (DRY_RUN) {
 }
 
 // 3. One design at a time per worker.
-const download = async (id, dir) => {
-    const { fileIdent, fileName } = metaById[id];
+let zohoToken = null;
+const fromWorkDrive = async ({ workdrive, md5, fileName }) => {
+    const { ZOHO_CLIENT_ID: client_id, ZOHO_CLIENT_SECRET: client_secret, ZOHO_REFRESH_TOKEN: refresh_token } = process.env;
+    if (!client_id || !client_secret || !refresh_token) throw new Error(`${fileName} is in WorkDrive and the ZOHO_ variables are not set`);
+    zohoToken ??= (async () => {
+        const res = await fetch('https://accounts.zoho.in/oauth/v2/token', { method: 'POST', body: new URLSearchParams({ grant_type: 'refresh_token', client_id, client_secret, refresh_token }) });
+        const { access_token } = await res.json().catch(() => ({}));
+        if (!access_token) throw new Error(`Zoho sign-in failed (${res.status})`);
+        return access_token;
+    })();
+    const res = await fetch(`https://download.zoho.in/v1/workdrive/download/${workdrive}`, { headers: { Authorization: `Zoho-oauthtoken ${await zohoToken}` } });
+    if (!res.ok) throw new Error(`WorkDrive ${workdrive}: ${res.status}`);
+    const bytes = Buffer.from(await res.arrayBuffer());
+    if (md5 && createHash('md5').update(bytes).digest('hex') !== md5) throw new Error(`WorkDrive ${workdrive}: checksum does not match`);
+    return bytes;
+};
+const download = async (fileId, dir) => {
+    const meta = metaById[fileId];
+    if (meta.workdrive && !meta.picture) {
+        const file = path.join(dir, `w${-fileId}.${meta.fileName.split('.').pop().toLowerCase()}`);
+        await writeFile(file, await fromWorkDrive(meta));
+        return file;
+    }
+    const { id, fileIdent, fileName } = meta.picture || { id: fileId, ...meta };
     let bytes;
     if (S3) {
         bytes = await S3.get(S3_BUCKET, `${S3_KEY_PREFIX}${fileIdent}`);

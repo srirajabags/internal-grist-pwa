@@ -48,6 +48,16 @@ export const artworksIn = (names) => {
 export const fileSources = ({ plateOrder = [], designerTask = [], oldTiff = [] } = {}) =>
     [plateOrder, designerTask, oldTiff].map((ids) => [...new Set((ids || []).map(num).filter(Boolean))]).filter((ids) => ids.length);
 
+// A row's files, old attachments and design files in WorkDrive together (28 Dec
+// 2026). While both columns are in use the same file can be in both: it counts
+// once, by name and size, from WorkDrive -- the rule of Plates_Count in Grist.
+// Design files are given as negative ids, so they never meet an attachment's id.
+export const rowFiles = (oldIds, newIds, metaById) => {
+    const same = (id) => `${metaById?.[id]?.originalSize ?? metaById?.[id]?.fileSize} ${metaById?.[id]?.fileName}`;
+    const fresh = new Set((newIds || []).map(same));
+    return [...(oldIds || []).filter((id) => !fresh.has(same(id))), ...(newIds || [])];
+};
+
 // The files of the first source that can give one artwork per plate, judged
 // from names alone, before anything is downloaded. An archive holds at least
 // one artwork, so a source with archives is a "maybe" the script settles by
