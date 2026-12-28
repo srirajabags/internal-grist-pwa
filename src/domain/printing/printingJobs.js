@@ -22,7 +22,7 @@
 import { rowOrder } from './printingSheet.js';
 import {
     isReusable, kindOfOrder, rackFor, STATUS, afterJobAction, actionProblem, plateActionBundle, designActionBundle,
-    ordersServedBy, PLATES_TABLE, SIDES_TABLE, MOVEMENTS_TABLE, COMPANY_PLATE, expiresOn
+    ordersServedBy, platesForSubOrder, PLATES_TABLE, SIDES_TABLE, MOVEMENTS_TABLE, COMPANY_PLATE, expiresOn
 } from './printingPlates.js';
 import { sideNo, sideRecords, setKey } from './plateSets.js';
 import { byColour, colourKey } from './printingMachines.js';
@@ -117,17 +117,27 @@ export const factoryQueueQuery = (from, to) => ({
         WHERE COALESCE(j.Model_Design, '') = ''
     ),
     cut AS (
-        SELECT CAST(je.value AS INTEGER) AS so_id, MIN(b.id) AS batch_id, b.Date AS batch_date
+        SELECT CAST(je.value AS INTEGER) AS so_id, MIN(b.id) AS batch_id, b.Date AS batch_date, b.Type AS batch_type
         FROM Factory_Production_Jobs pj
         JOIN Factory_Production_Job_Batches b ON b.id = pj.Factory_Production_Job_Batch,
              json_each(CASE WHEN json_valid(pj.Sub_Orders) THEN pj.Sub_Orders ELSE '[]' END) je
         WHERE b.Type IN (${CUTTING_TYPES.map((t) => `'${t}'`).join(', ')})
         GROUP BY 1
+    ),
+    -- Listed before, but set aside for want of its plate or its bags.
+    aside AS (
+        SELECT CAST(je.value AS INTEGER) AS so_id, MAX(op.id) AS output_id, op.Pending_Reason AS reason
+        FROM ${OUTPUTS_TABLE} op,
+             json_each(CASE WHEN json_valid(op.Sub_Orders) THEN op.Sub_Orders ELSE '[]' END) je
+        WHERE COALESCE(op.Pending_Reason, '') <> ''
+        GROUP BY 1
     )
-    SELECT ${SUB_ORDER_COLUMNS}, cut.batch_date AS production_date
+    SELECT ${SUB_ORDER_COLUMNS}, cut.batch_date AS production_date, cut.batch_id AS production_batch,
+           cut.batch_type AS production_type, aside.reason AS pending_reason
     FROM Sub_Orders so
     LEFT JOIN taken ON taken.so_id = so.id
     LEFT JOIN cut ON cut.so_id = so.id
+    LEFT JOIN aside ON aside.so_id = so.id
     LEFT JOIN Customers c ON c.id = so.Customer
     LEFT JOIN Orders o ON o.id = so."Order"
     WHERE taken.so_id IS NULL AND so.Status = 'UPDATED TO FACTORY' AND COALESCE(so.Cancelled, 0) = 0
@@ -256,6 +266,7 @@ export const subOrderFromRow = (r) => ({
     reusedPlates: refList(r.reused_plates), customer: num(r.customer), shop: r.shop, city: r.city,
     orderId: r.order_id, sourceJob: num(r.source_job), factoryDate: r.factory_date,
     orderDate: r.order_date, productionDate: r.production_date ?? null,
+    productionBatch: num(r.production_batch) || null, productionType: r.production_type || '', pendingReason: r.pending_reason || '',
     designVersion: r.design_version, oldPlateAvailable: r.old_plate_available,
     rollMaterial: r.roll_material, handleColour: r.handle_colour, sidepattyWidth: r.sidepatty_width,
     urgent: truthy(r.urgent)
@@ -483,6 +494,37 @@ export const withOrders = (jobs, keptIds) => (jobs || [])
 export const leaveForNextList = (jobs, keptIds) => (jobs || [])
     .filter((job) => !job.modelDesign && job.subOrders.some((so) => !keptIds.has(so.id)))
     .map((job) => ['UpdateRecord', JOBS_TABLE, job.id, { Sub_Orders: refs(job.subOrders.filter((so) => keptIds.has(so.id)).map((so) => so.id)) }]);
+
+// Why an order left its list, kept on the row it leaves behind and shown when
+// the next lists are made (user, 28 Dec 2026).
+export const PENDING = { PLATE: 'PLATE NOT AVAILABLE', STOCK: 'STOCK NOT AVAILABLE' };
+export const PENDING_LIST = Object.values(PENDING);
+export const pendingActions = (outputIds, reason) => outputIds.map((id) => ['UpdateRecord', OUTPUTS_TABLE, id, { Pending_Reason: reason }]);
+
+// A shop whose bags or sheets did not come: it leaves the job for the next list,
+// and its plates go back to the rack so the next list can take them -- all but
+// one another order of the job is printed with.
+export const stockMissingActions = (job, out, plates) => {
+    const gone = new Set(out.subOrderIds);
+    const staying = (job.subOrders || []).filter((so) => !gone.has(so.id));
+    const held = (plates || []).filter((p) => (job.plates || []).includes(p.id) && p.status === STATUS.ISSUED && p.issuedToJob === job.id);
+    const needed = new Set(staying.flatMap((so) => platesForSubOrder(so, held)).map((p) => p.id));
+    const freed = (out.subOrders || []).flatMap((so) => platesForSubOrder(so, held)).filter((p) => !needed.has(p.id));
+    const byDesign = new Map();
+    for (const p of new Map(freed.map((x) => [x.id, x])).values()) {
+        if (!byDesign.has(setKey(p))) byDesign.set(setKey(p), []);
+        byDesign.get(setKey(p)).push(p);
+    }
+    const freedIds = new Set(freed.map((p) => p.id));
+    return [
+        ['UpdateRecord', JOBS_TABLE, job.id, {
+            Sub_Orders: refs(staying.map((so) => so.id)),
+            Plates: refs((job.plates || []).filter((id) => !freedIds.has(id)))
+        }],
+        ...pendingActions([out.id], PENDING.STOCK),
+        ...[...byDesign.values()].flatMap((sides) => designActionBundle(sides, 'RETURNED', { jobId: job.id, notes: 'Bags not available; not printed' }))
+    ];
+};
 
 // ---- 3. jobs ---------------------------------------------------------------
 

@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import {
     queueSql, outputsQuery, factoryQueueQuery, subOrderFromRow, batchesFromRows, batchStage, batchProblem, batchFields, batchPlan, jobFields, outputFields,
-    newDesignRecord, newSideRecords, registrationSides, collectionProblems, collectionBundle, withOrders, leaveForNextList, canStart,
+    newDesignRecord, newSideRecords, registrationSides, collectionProblems, collectionBundle, withOrders, leaveForNextList, stockMissingActions, PENDING, canStart,
     completionProblems, completionActions, canReturnPlates, returnPlan, returnPlanProblems, returnBundle,
     PRINTING_RELEASED_AT
 } from './printingJobs';
@@ -345,5 +345,28 @@ describe('plates back', () => {
 
     it('leaves a plate already put back alone on a retry', () => {
         expect(returnPlan(batch([job()]), [{ ...kept, status: STATUS.IN_RACK }])).toEqual([]);
+    });
+});
+
+describe('stockMissingActions — bags did not come, so the shop waits for the next list (user, 28 Dec 2026)', () => {
+    const plate = (id, order) => ({ id, designId: id, sourceSubOrder: order, status: STATUS.ISSUED, issuedToJob: 8, rack: 'K', slot: 5 });
+    const job = { id: 8, plates: [5, 6], subOrders: [so({ id: 40 }), so({ id: 41 })] };
+    const out = { id: 71, subOrderIds: [41], subOrders: [so({ id: 41 })] };
+
+    it('takes the order off the job, says why, and puts its plate back', () => {
+        const actions = stockMissingActions(job, out, [plate(5, 40), plate(6, 41)]);
+        expect(actions.slice(0, 2)).toEqual([
+            ['UpdateRecord', 'Printing_Jobs', 8, { Sub_Orders: ['L', 40], Plates: ['L', 5] }],
+            ['UpdateRecord', 'Printing_Job_Outputs', 71, { Pending_Reason: PENDING.STOCK }]
+        ]);
+        expect(actions[2]).toEqual(['UpdateRecord', 'Plate_Sides', 6, { Status: STATUS.IN_RACK, Issued_To_Job: null }]);
+        expect(actions[3][3]).toMatchObject({ Plate: 6, Action: 'RETURNED', Printing_Job: 8 });
+    });
+
+    it('keeps a plate another order of the job is printed with', () => {
+        const shared = { ...job, plates: [5], subOrders: [so({ id: 40, reusedPlates: [5] }), so({ id: 41, reusedPlates: [5] })] };
+        const actions = stockMissingActions(shared, { ...out, subOrders: [so({ id: 41, reusedPlates: [5] })] }, [plate(5, 0)]);
+        expect(actions).toHaveLength(2);
+        expect(actions[0][3].Plates).toEqual(['L', 5]);
     });
 });

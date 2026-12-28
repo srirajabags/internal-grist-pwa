@@ -1,4 +1,5 @@
 import React, { useState } from 'react';
+import { FactoryDate } from './FactoryDate';
 import { targetText } from '../domain/printing/printingSheet';
 
 // One row as a card, for a phone.
@@ -25,7 +26,7 @@ const RowCard = ({ row, pics = [], done = false, children }) => {
             </div>
         )}
         <div className="text-xs text-slate-600">
-            {row.orderId} ({row.subOrderId}) · {row.model} · {row.size} · {row.gsm} GSM{row.bagColour ? ` · ${row.bagColour}` : ''}
+            <FactoryDate value={row.factoryAt} /> {row.orderId} ({row.subOrderId}) · {row.model} · {row.size} · {row.gsm} GSM{row.bagColour ? ` · ${row.bagColour}` : ''}
         </div>
         <div className="flex flex-wrap items-baseline justify-between gap-x-3">
             <span className="text-base font-bold text-slate-900">{targetText(row)}</span>

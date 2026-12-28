@@ -4,6 +4,7 @@ import Card from './Card';
 import Button from './Button';
 import { collectionRows, vendorPlatesQuery, plateSource, SOURCE, SOURCE_LIST, STATUS, COMPANY_PLATE } from '../domain/printing/printingPlates';
 import { designText } from '../domain/printing/plateTable';
+import { FactoryDate } from './FactoryDate';
 import useDesignShots from '../hooks/useDesignShots';
 
 const plural = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
@@ -113,6 +114,7 @@ const PlatesToCollect = ({ batch, plates, problemsFor, shortFor, canHandle, canK
                             <div className="min-w-0 flex-1">
                                 <div className="text-sm font-semibold text-slate-800 leading-snug">{so ? so.shop : 'Company plate'}</div>
                                 <div className="text-xs text-slate-500">
+                                    {so && <><FactoryDate value={so.factoryDate} />{' '}</>}
                                     {[so?.orderId, so && `${so.model} ${so.bagW}x${so.bagH}`, job.colours, lead ? designText(lead) : plural(Number(so?.plateCount) || 1, 'plate')].filter(Boolean).join(' · ')}
                                 </div>
                                 {section.kind && section.kind !== SOURCE.OLD && (

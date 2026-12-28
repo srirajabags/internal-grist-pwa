@@ -134,22 +134,53 @@ export const planMachines = (subOrders, opts = {}) => {
 // before was printed off paper, though Grist still shows it waiting.
 export const LISTS_START = '2026-12-16';
 
-// The day an order is picked by: its production batch's, or its factory date
-// when it has none. Grist dates are midnight UTC.
-export const listDay = (so) => {
-    const at = num(so?.productionDate || so?.factoryDate);
-    return at ? new Date(at * 1000).toISOString().slice(0, 10) : '';
+const dayOf = (v) => (num(v) ? new Date(num(v) * 1000).toISOString().slice(0, 10) : '');
+
+// What the lists are made from (user, 28 Dec 2026: dates were confusing, and the
+// lists should match the production batch's own printing list):
+//
+//   pending   listed before and set aside, whatever batch cut them
+//   batches   each production batch with orders still to list, oldest first
+//   covers    plastic, stereo and dark box bags, which no batch cuts
+//   uncut     cloth orders not in a production batch yet; shown, never listed
+//
+// Plain and misprint orders are in none of them.
+export const waitingGroups = (subOrders, awaitingRun) => {
+    const plan = planMachines(subOrders, { byProduction: true, awaitingRun });
+    const pending = [];
+    const covers = [];
+    const batches = new Map();
+    for (const so of plan.machines.flatMap((m) => m.subOrders)) {
+        if (so.pendingReason) { pending.push(so); continue; }
+        if (!so.productionBatch) { covers.push(so); continue; }
+        if (!batches.has(so.productionBatch)) {
+            batches.set(so.productionBatch, { id: so.productionBatch, day: dayOf(so.productionDate), type: so.productionType, orders: [] });
+        }
+        batches.get(so.productionBatch).orders.push(so);
+    }
+    return {
+        pending, covers,
+        batches: [...batches.values()].sort((a, b) => a.day.localeCompare(b.day) || a.id - b.id),
+        uncut: plan.held.filter((h) => h.state === NOT_IN_PRODUCTION).map((h) => h.so)
+    };
 };
 
-// How many orders wait to be printed on each day, for the calendar. Plain,
-// misprint and uncut orders are not waiting for a press.
-export const waitingByDay = (subOrders) => {
+export const upToFactoryDay = (orders, day) => (orders || []).filter((so) => dayOf(so.factoryDate) <= day);
+
+// The factory dates in a set of orders, since the office speaks of a list by
+// those (user, 28 Dec 2026): the days with most orders, in date order, and how
+// many orders are on other days.
+export const factoryDays = (orders, most = 4) => {
     const counts = new Map();
-    for (const so of planMachines(subOrders, { byProduction: true }).machines.flatMap((m) => m.subOrders)) {
-        const day = listDay(so);
-        counts.set(day, (counts.get(day) || 0) + 1);
+    for (const so of orders || []) {
+        const day = dayOf(so.factoryDate);
+        if (day) counts.set(day, (counts.get(day) || 0) + 1);
     }
-    return counts;
+    const top = [...counts].sort((a, b) => b[1] - a[1] || b[0].localeCompare(a[0])).slice(0, most);
+    return {
+        days: top.sort((a, b) => a[0].localeCompare(b[0])).map(([day, orders_]) => ({ day, orders: orders_ })),
+        others: [...counts.values()].reduce((t, n) => t + n, 0) - top.reduce((t, [, n]) => t + n, 0)
+    };
 };
 
 // The presses to make batches for now: only the ones the person ticked. The

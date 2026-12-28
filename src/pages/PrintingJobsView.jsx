@@ -15,6 +15,7 @@ import PrintingEntrySheet from '../components/PrintingEntrySheet';
 import PlatesToCollect from '../components/PlatesToCollect';
 import MaterialsToKeep from '../components/MaterialsToKeep';
 import PrintingCheckSheet from '../components/PrintingCheckSheet';
+import { FactoryDays } from '../components/FactoryDate';
 import PrintingDutyBar from '../components/PrintingDutyBar';
 import BoxBagCollectCard from '../components/BoxBagCollectCard';
 import { rowActions, plateStatusActions, finishActions, isRowSaved, unsavedRows, enteredFigures, dutyProgress, keepMaterialActions, checkActions, waitingCheck, shopsInWorkOrder, jobsInWorkOrder, batchesInWorkOrder } from '../domain/printing/printingEntry';
@@ -28,7 +29,7 @@ import { plateLabel, positionText } from '../domain/printing/plateSets';
 import {
     treeSql, outputsQuery, subOrdersQuery, platesQuery, plateFromRow, subOrderFromRow, batchesFromRows,
     batchStage, newDesignRecord, registrationSides, collectionProblems,
-    collectionBundle, withOrders, leaveForNextList, canStart, canReturnPlates, returnPlan,
+    collectionBundle, withOrders, leaveForNextList, pendingActions, stockMissingActions, PENDING, canStart, canReturnPlates, returnPlan,
     returnPlanProblems, returnBundle, BATCHES_TABLE, JOBS_TABLE, OUTPUTS_TABLE
 } from '../domain/printing/printingJobs';
 
@@ -294,6 +295,7 @@ const BatchList = ({ batches, checks, onOpen }) => {
                                     {dateText(b.date)} · {plural(b.jobs.length, 'colour job')} ({done} done) · {plural(shops, 'shop')}
                                 </div>
                                 <div className="text-[11px] text-slate-400 truncate">{b.jobs.map((j) => j.colours).join(' · ')}</div>
+                                <div className="mt-1"><FactoryDays orders={b.jobs.flatMap((j) => j.subOrders)} /></div>
                             </div>
                             {toCheck > 0 && <Pill className="text-indigo-700 bg-indigo-50 ring-indigo-200">{toCheck} TO CHECK</Pill>}
                             <Pill className={STAGE_STYLE[stage]}>{stage}</Pill>
@@ -359,6 +361,7 @@ const BatchDetail = ({ batch, runSql, apply, runSteps, canHandlePlates, canRun, 
         const pick = pickOf(keptIds);
         setBusy('collect');
         const newPlates = [];
+        const leftIds = new Set(batch.jobs.filter((j) => !j.modelDesign).flatMap((j) => j.subOrders).map((so) => so.id).filter((id) => !keptIds.has(id)));
         const steps = [];
         if (pick.missing.length) {
             steps.push([`Register new plates for ${plural(pick.missing.length, 'order')}`, async () => {
@@ -371,7 +374,7 @@ const BatchDetail = ({ batch, runSql, apply, runSteps, canHandlePlates, canRun, 
                 sideIds.forEach((plateId, i) => newPlates.push({ ...owners[i], plateId }));
             }]);
         }
-        steps.push(['Take the plates out and mark the batch collected', () => apply([...leaveForNextList(batch.jobs, keptIds), ...collectionBundle(batch, pick.lines, newPlates), ...keepMaterialActions(outputsFor(bagIds))])]);
+        steps.push(['Take the plates out and mark the batch collected', () => apply([...leaveForNextList(batch.jobs, keptIds), ...pendingActions(outputsFor(leftIds), PENDING.PLATE), ...collectionBundle(batch, pick.lines, newPlates), ...keepMaterialActions(outputsFor(bagIds))])]);
         const ok = await runSteps(`Collect plates for ${batch.name}`, steps);
         setBusy(null);
         return ok;
@@ -384,6 +387,14 @@ const BatchDetail = ({ batch, runSql, apply, runSteps, canHandlePlates, canRun, 
         ]);
         setBusy(null);
         return ok;
+    };
+
+    const stockMissing = async (job, out) => {
+        setBusy('keep');
+        await runSteps(`${out.shop || 'The shop'} to Pending`, [
+            ['Take it off this list and put its plate back', () => apply(stockMissingActions(job, out, plates))]
+        ]);
+        setBusy(null);
     };
 
     // One shop's misprint and wastage, from the checking area.
@@ -442,6 +453,7 @@ const BatchDetail = ({ batch, runSql, apply, runSteps, canHandlePlates, canRun, 
                 </div>
                 <Pill className={STAGE_STYLE[stage]}>{stage}</Pill>
             </Card>
+            <FactoryDays orders={batch.jobs.flatMap((j) => j.subOrders)} most={6} />
 
             {inkJobs.some((j) => j.started) && (
                 <div className="sticky top-14 z-[5]"><PrintingDutyBar progress={progress} /></div>
@@ -476,7 +488,7 @@ const BatchDetail = ({ batch, runSql, apply, runSteps, canHandlePlates, canRun, 
             )}
 
             {batch.platesCollected && !batch.platesReturned && (
-                <MaterialsToKeep key={`m${batch.id}`} batch={batch} canKeep={canKeep} busy={busy} onKeep={keepMaterials} />
+                <MaterialsToKeep key={`m${batch.id}`} batch={batch} canKeep={canKeep} busy={busy || (platesError ? 'plates' : null)} onKeep={keepMaterials} onMissing={stockMissing} />
             )}
 
             {/* 2. jobs: one per ink colour, each with its shops */}

@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { planMachines, shareInks, pressCount, movedTo, chosenPresses, singleInks, waitingByDay, listDay } from './machinePlan';
+import { planMachines, shareInks, pressCount, movedTo, chosenPresses, singleInks, waitingGroups, upToFactoryDay, factoryDays } from './machinePlan';
 import { MACHINES, singlePress } from './printingMachines';
 
 // Pieces orders, so each one's work is plain: qty x 1.1 bags.
@@ -117,20 +117,31 @@ describe('byProduction — the lists follow the production batches (user, 26 Dec
     });
 });
 
-describe('waitingByDay — orders not in a list yet, on the calendar (user, 26 Dec 2026)', () => {
+describe('waitingGroups — production batches, not dates (user, 28 Dec 2026)', () => {
     const day = (d) => Date.parse(`${d}T00:00:00Z`) / 1000;
+    const inBatch = (batch, d, type = 'ROLLS TO DCUT') => ({ productionBatch: batch, productionDate: day(d), productionType: type });
+    const cover = { material: 'PLASTIC', model: 'DCUT' };
 
-    it('goes by the production batch, and by factory date only for plastic', () => {
-        expect(listDay({ productionDate: day('2026-12-19'), factoryDate: day('2026-12-07') })).toBe('2026-12-19');
-        expect(listDay({ productionDate: null, factoryDate: day('2026-12-17') })).toBe('2026-12-17');
-        expect(listDay({})).toBe('');
+    it('gives each batch its printable orders, oldest batch first', () => {
+        const { batches } = waitingGroups([so(1, 'RED', inBatch(179, '2026-12-24', 'ROLLS TO SHEETS')), so(2, 'RED', inBatch(171, '2026-12-19')),
+            so(3, 'BLUE', inBatch(171, '2026-12-19')), so(4, 'IVORY', { ...inBatch(171, '2026-12-19'), print: 'NO PRINT' })]);
+        expect(batches.map((b) => [b.id, b.day, b.type, b.orders.map((x) => x.id).sort()])).toEqual([
+            [171, '2026-12-19', 'ROLLS TO DCUT', [2, 3]], [179, '2026-12-24', 'ROLLS TO SHEETS', [1]]]);
     });
 
-    it('counts only what a press can print', () => {
-        const at = { productionDate: day('2026-12-19') };
-        const orders = [so(1, 'RED', at), so(2, 'BLUE', at), so(3, 'RED', { ...at, print: 'NO PRINT' }), so(4, 'RED', { ...at, model: 'MISPRINT' }),
-            so(5, 'RED', { factoryDate: day('2026-12-19') }), so(6, 'RED', { material: 'PLASTIC', model: 'DCUT', factoryDate: day('2026-12-18') })];
-        expect(Object.fromEntries(waitingByDay(orders))).toEqual({ '2026-12-19': 2, '2026-12-18': 1 });
+    it('keeps set-aside orders apart, covers apart, and names what is not cut', () => {
+        const g = waitingGroups([so(1, 'RED', { ...inBatch(171, '2026-12-19'), pendingReason: 'PLATE NOT AVAILABLE' }),
+            so(2, 'RED', { ...cover, factoryDate: day('2026-12-18') }), so(3, 'RED', { ...cover, factoryDate: day('2026-12-22') }), so(4, 'RED')]);
+        expect(g.pending.map((x) => x.id)).toEqual([1]);
+        expect(g.batches).toEqual([]);
+        expect(upToFactoryDay(g.covers, '2026-12-20').map((x) => x.id)).toEqual([2]);
+        expect(g.uncut.map((x) => x.id)).toEqual([4]);
+    });
+
+    it('shows the factory dates with most orders, in date order', () => {
+        const at = (d) => ({ factoryDate: day(d) });
+        const orders = [at('2026-12-23'), at('2026-12-23'), at('2026-12-21'), at('2026-12-21'), at('2026-12-17')];
+        expect(factoryDays(orders, 2)).toEqual({ days: [{ day: '2026-12-21', orders: 2 }, { day: '2026-12-23', orders: 2 }], others: 1 });
     });
 });
 

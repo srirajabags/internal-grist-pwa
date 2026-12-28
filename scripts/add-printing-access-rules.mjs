@@ -72,7 +72,9 @@ const WANTED = [
     ['Printing_Job_Batches', 'Plates_Collected,Plates_Returned', PLATES, '+U'],
     ['Printing_Jobs', 'Plates', PLATES, '+U'],
     // An order whose plate is not there leaves the job for the next list.
-    ['Printing_Jobs', 'Sub_Orders', `${PLATES} and not rec.Printing_Started`, '+U'],
+    // So does one whose bags did not come, which can be after printing starts.
+    ['Printing_Jobs', 'Sub_Orders', `(${PLATES} or ${COLLECTOR}) and not rec.Printing_Completed`, '+U'],
+    ['Printing_Job_Outputs', 'Pending_Reason', `((${PLATES} or ${COLLECTOR}) and not ${PRINTED}) or ${CORRECTOR}`, '+U'],
     ['Printing_Plates', '*', PLATES, '+C'],
     ['Printing_Plates', 'Last_Used_On,Orders', PLATES, '+U'],
     ['Customer_Conversations', 'Notes,Screenshots,Medium', `(${OPERATOR} or ${MAKER} or ${COLLECTOR} or ${CHECKS}) and "FINALISED DESIGN" in rec.Outcomes`, '+R']
@@ -110,6 +112,9 @@ for (const [t, cols, aclFormula, permissionsText] of todo) {
     // The same rule from an earlier run, naming fewer operator roles: reword it.
     const older = rules.find((r) => r.resource === resource && r.permissionsText === permissionsText
         && r.aclFormula.includes(has(OPERATOR_ROLES.find((o) => teamOptions.choices.includes(o)))));
+    // Or the plates incharge's rule on the same columns, before it was widened.
+    const plates = rules.find((r) => r.resource === resource && r.permissionsText === permissionsText && r.aclFormula === `${PLATES} and not rec.Printing_Started`);
+    if (plates && cols === 'Sub_Orders') { actions.push(['UpdateRecord', '_grist_ACLRules', plates.id, { aclFormula }]); continue; }
     if (older && aclFormula.includes('PRINTING OPERATOR')) { actions.push(['UpdateRecord', '_grist_ACLRules', older.id, { aclFormula }]); continue; }
     const mine = rules.filter((r) => r.resource === resource).sort((a, b) => a.rulePos - b.rulePos);
     let rulePos;

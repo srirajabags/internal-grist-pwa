@@ -2,33 +2,37 @@ import React, { useEffect, useMemo, useState } from 'react';
 import { Loader2, Layers, RefreshCw, Image, ChevronRight } from 'lucide-react';
 import Card from './Card';
 import Button from './Button';
-import AvailabilityCalendar from './AvailabilityCalendar';
+import { FactoryDate, FactoryDays } from './FactoryDate';
 import DesignShotViewer from './DesignShotViewer';
-import { MACHINES, MACHINE_LIST, SINGLE_PRESSES, singlePress, AWAITING_RUN, NOT_IN_PRODUCTION } from '../domain/printing/printingMachines';
-import { planMachines, chosenPresses, singleInks, waitingByDay, listDay, LISTS_START } from '../domain/printing/machinePlan';
+import { MACHINES, MACHINE_LIST, SINGLE_PRESSES, singlePress, AWAITING_RUN } from '../domain/printing/printingMachines';
+import { planMachines, chosenPresses, singleInks, waitingGroups, upToFactoryDay, LISTS_START } from '../domain/printing/machinePlan';
 import { printingSheet, sheetRow, targetText } from '../domain/printing/printingSheet';
 import { proofQuery, latestShotsBySubOrder } from '../domain/printing/finalisationProof';
 import {
-    factoryQueueQuery, subOrderFromRow, batchFields, batchPlan, jobFields, outputFields,
+    factoryQueueQuery, subOrderFromRow, PENDING_LIST, batchFields, batchPlan, jobFields, outputFields,
     BATCHES_TABLE, JOBS_TABLE, OUTPUTS_TABLE
 } from '../domain/printing/printingJobs';
 
 const plural = (n, word) => `${n} ${word}${n === 1 ? '' : (word.endsWith('ch') ? 'es' : 's')}`;
 const ymd = (d) => d.toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' });
 const daysAgo = (n) => ymd(new Date(Date.now() - n * 86400000));
+const TYPE_TEXT = { 'ROLLS TO DCUT': 'D-cut', 'ROLLS TO SHEETS': 'Sheets', 'ROLLS TO PRESSING HANDLES': 'Pressing handles' };
+const PENDING_TEXT = { 'PLATE NOT AVAILABLE': 'Plate was not available', 'STOCK NOT AVAILABLE': 'Bags/sheets were not available' };
+const dayText = (day) => new Date(`${day}T00:00:00Z`).toLocaleDateString('en-GB', { day: '2-digit', month: 'short', timeZone: 'UTC' });
 // A Grist Date is midnight UTC of that day.
 const dateToEpoch = (d) => Date.parse(`${d}T00:00:00Z`) / 1000;
 
 // Making the day's printing lists, the way the production sheets are made:
-// pick the production batch dates, say how many single colour presses run, untick what
-// is not going today, move a shop or an order to another press if needed, then
+// tick the production batches to print -- their orders are the batch's own
+// printing list -- with whatever an earlier list set aside, say how many single
+// colour presses run, untick what is not going today, move a shop or an order to another press if needed, then
 // make the batches -- one per press. Opening a press shows its whole list here,
 // and a tap on Design OK shows that order's screenshot; there is no second list
 // screen to go through (user, 23 Dec 2026).
 const PrintingPlanPanel = ({ runSql, apply, runSteps, onCreated, awaiting, getHeaders, getUrl }) => {
-    const [from, setFrom] = useState(LISTS_START);
-    const [to, setTo] = useState(daysAgo(0));
-    const [anchor, setAnchor] = useState(null); // first tap of a range on the calendar
+    const [ticked, setTicked] = useState(() => new Set()); // production batches
+    const [covers, setCovers] = useState(false);
+    const [coversTo, setCoversTo] = useState(daysAgo(0));
     const [waiting, setWaiting] = useState(null); // every order not in a list yet
     const [loading, setLoading] = useState(true);
     const [error, setError] = useState(null);
@@ -51,6 +55,7 @@ const PrintingPlanPanel = ({ runSql, apply, runSteps, onCreated, awaiting, getHe
             setWaiting(found);
             setSkipped(new Set());
             setChosen(new Set());
+            setTicked(new Set());
             setShots(null);
             const proof = proofQuery(found.map((so) => so.id));
             if (proof) {
@@ -67,15 +72,18 @@ const PrintingPlanPanel = ({ runSql, apply, runSteps, onCreated, awaiting, getHe
 
     useEffect(() => { load(); }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
-    const counts = useMemo(() => waitingByDay(waiting || []), [waiting]);
-    const orders = useMemo(() => waiting && waiting.filter((so) => { const d = listDay(so); return d >= from && d <= to; }), [waiting, from, to]);
-    // As on the production calendar: a tap picks one day, the next makes a range.
-    const pickDay = (d) => {
-        if (!anchor) { setFrom(d); setTo(d); setAnchor(d); return; }
-        setFrom(d < anchor ? d : anchor);
-        setTo(d < anchor ? anchor : d);
-        setAnchor(null);
-    };
+    const groupsWaiting = useMemo(() => waiting && waitingGroups(waiting, awaiting), [waiting, awaiting]);
+    const coverOrders = useMemo(() => upToFactoryDay(groupsWaiting?.covers, coversTo), [groupsWaiting, coversTo]);
+    const orders = useMemo(() => groupsWaiting && [
+        ...groupsWaiting.pending,
+        ...groupsWaiting.batches.filter((b) => ticked.has(b.id)).flatMap((b) => b.orders),
+        ...(covers ? coverOrders : [])
+    ], [groupsWaiting, ticked, covers, coverOrders]);
+    const tickBatch = (id) => setTicked((prev) => {
+        const next = new Set(prev);
+        if (next.has(id)) next.delete(id); else next.add(id);
+        return next;
+    });
 
     const picked = useMemo(() => (orders || []).filter((so) => !skipped.has(so.id)), [orders, skipped]);
     const plan = useMemo(
@@ -83,7 +91,7 @@ const PrintingPlanPanel = ({ runSql, apply, runSteps, onCreated, awaiting, getHe
         [picked, presses, overrides, awaiting]
     );
     const byId = useMemo(() => new Map((orders || []).map((so) => [so.id, so])), [orders]);
-    const skippedList = (orders || []).filter((so) => skipped.has(so.id));
+    const skippedList = (orders || []).filter((so) => skipped.has(so.id) && !so.pendingReason);
 
     const toggle = (id) => setSkipped((prev) => {
         const next = new Set(prev);
@@ -133,23 +141,81 @@ const PrintingPlanPanel = ({ runSql, apply, runSteps, onCreated, awaiting, getHe
         <div className="space-y-3">
             <Card className="p-3 space-y-3">
                 <p className="text-xs text-slate-500">
-                    Every order not in a list yet, by production batch date, up to the end date. Orders left out of an earlier list are here too. Plastic covers have no production batch, so they come by factory date. Each order goes to its press by itself.
-                    Untick anything not printing today, tap a press to check its orders, then tick the presses to make now.
+                    Tick the production batches to print. Their shops are the same as Download printing list in Production Jobs, less any already in a list. Then tick the presses to make now.
                 </p>
-                <div className="grid grid-cols-2 gap-2">
-                    <label className="text-xs text-slate-500">Production batch from
-                        <input type="date" value={from} min={LISTS_START} onChange={(e) => { setFrom(e.target.value || LISTS_START); setAnchor(null); }} className="mt-1 w-full border border-slate-200 rounded-lg px-2 py-2 text-sm text-slate-800" />
-                    </label>
-                    <label className="text-xs text-slate-500">to
-                        <input type="date" value={to} onChange={(e) => { setTo(e.target.value || daysAgo(0)); setAnchor(null); }} className="mt-1 w-full border border-slate-200 rounded-lg px-2 py-2 text-sm text-slate-800" />
-                    </label>
-                </div>
-                <AvailabilityCalendar counts={counts} from={from} to={to} minDate={LISTS_START} maxDate={daysAgo(0)} loading={loading} onPick={pickDay}
-                    hint={anchor ? 'Tap another day to make a range.' : 'The number on a day is its orders not in a list yet.'} />
                 <Button variant="secondary" className="w-full" onClick={load} disabled={loading} icon={loading ? Loader2 : RefreshCw}>
                     {loading ? 'Loading orders' : 'Load again'}
                 </Button>
                 {error && <p className="text-sm text-rose-600">{error}</p>}
+
+                {groupsWaiting?.pending.length > 0 && (
+                    <div>
+                        <div className="text-sm font-bold text-slate-800">Pending from earlier lists · {groupsWaiting.pending.length}</div>
+                        <p className="text-xs text-slate-500">Untick a shop if it is still not available.</p>
+                        {PENDING_LIST.map((reason) => [reason, groupsWaiting.pending.filter((so) => so.pendingReason === reason)]).filter(([, list]) => list.length).map(([reason, list]) => (
+                            <div key={reason} className="mt-2 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2">
+                                <div className="text-xs font-bold text-amber-900">{PENDING_TEXT[reason]} · {list.length}</div>
+                                {list.map((so) => (
+                                    <label key={so.id} className="mt-1.5 flex items-start gap-2">
+                                        <input type="checkbox" checked={!skipped.has(so.id)} onChange={() => toggle(so.id)} className="w-5 h-5 mt-0.5 shrink-0 accent-fuchsia-600" />
+                                        <span className="min-w-0 text-sm text-slate-800">{so.shop}
+                                            <span className="ml-1.5 inline-block rounded-md bg-rose-600 px-1.5 py-0.5 text-[11px] font-bold text-white">{reason === 'PLATE NOT AVAILABLE' ? 'PLATE ISSUE' : 'NO STOCK'}</span>
+                                            <span className="block text-xs text-slate-500"><FactoryDate value={so.factoryDate} /> {so.orderId} · {so.model} {so.bagW}x{so.bagH}</span>
+                                        </span>
+                                    </label>
+                                ))}
+                            </div>
+                        ))}
+                    </div>
+                )}
+
+                {groupsWaiting && (
+                    <div>
+                        <div className="flex items-center justify-between gap-2">
+                            <div className="text-sm font-bold text-slate-800">Production batches</div>
+                            {groupsWaiting.batches.length > 1 && (
+                                <button type="button" className="py-1 text-sm font-semibold text-fuchsia-700 underline"
+                                    onClick={() => setTicked(ticked.size === groupsWaiting.batches.length ? new Set() : new Set(groupsWaiting.batches.map((b) => b.id)))}>
+                                    {ticked.size === groupsWaiting.batches.length ? 'Untick all' : 'Tick all'}
+                                </button>
+                            )}
+                        </div>
+                        {groupsWaiting.batches.length === 0 && <p className="text-sm text-slate-500">Every production batch is already in a list.</p>}
+                        <div className="mt-1 space-y-2">
+                            {groupsWaiting.batches.map((b) => (
+                                <label key={b.id} className={`flex items-start gap-3 rounded-lg border px-3 py-2.5 ${ticked.has(b.id) ? 'border-fuchsia-500 bg-fuchsia-50' : 'border-slate-200 bg-white'}`}>
+                                    <input type="checkbox" checked={ticked.has(b.id)} onChange={() => tickBatch(b.id)} className="w-6 h-6 shrink-0 accent-fuchsia-600" />
+                                    <span className="min-w-0 flex-1 space-y-1">
+                                        <span className="flex items-baseline justify-between gap-2">
+                                            <span className="text-sm font-semibold text-slate-800">{TYPE_TEXT[b.type] || b.type} · batch {b.id}</span>
+                                            <span className="shrink-0 text-xs font-semibold text-slate-700">{plural(b.orders.length, 'order')}</span>
+                                        </span>
+                                        <span className="block text-xs text-slate-500">Production batch of {dayText(b.day)}</span>
+                                        <FactoryDays orders={b.orders} />
+                                    </span>
+                                </label>
+                            ))}
+                        </div>
+                    </div>
+                )}
+
+                {groupsWaiting?.covers.length > 0 && (
+                    <div className={`rounded-lg border px-3 py-2.5 ${covers ? 'border-fuchsia-500 bg-fuchsia-50' : 'border-slate-200 bg-white'}`}>
+                        <label className="flex items-start gap-3">
+                            <input type="checkbox" checked={covers} onChange={() => setCovers(!covers)} className="w-6 h-6 shrink-0 accent-fuchsia-600" />
+                            <span className="min-w-0 flex-1">
+                                <span className="flex items-baseline justify-between gap-2">
+                                    <span className="text-sm font-semibold text-slate-800">Plastic, stereo and box bags</span>
+                                    <span className="shrink-0 text-xs font-semibold text-slate-700">{plural(coverOrders.length, 'order')}</span>
+                                </span>
+                                <span className="block text-xs text-slate-500">No production batch, so by factory date.</span>
+                            </span>
+                        </label>
+                        <label className="mt-2 ml-9 flex items-center gap-2 text-xs text-slate-600">Factory date up to
+                            <input type="date" value={coversTo} min={LISTS_START} max={daysAgo(0)} onChange={(e) => setCoversTo(e.target.value || daysAgo(0))} className="border border-slate-200 rounded-lg px-2 py-1.5 text-sm text-slate-800 bg-white" />
+                        </label>
+                    </div>
+                )}
                 <div>
                     <div className="text-xs text-slate-500 mb-1">Single colour presses running</div>
                     <div className="flex gap-2">
@@ -164,7 +230,7 @@ const PrintingPlanPanel = ({ runSql, apply, runSteps, onCreated, awaiting, getHe
             </Card>
 
             {orders && orders.length === 0 && (
-                <Card className="p-6 text-center text-sm text-slate-500">No orders to print for these dates.</Card>
+                <Card className="p-6 text-center text-sm text-slate-500">Tick a production batch to see its presses.</Card>
             )}
 
             {singleInks(plan).length > 0 && (
@@ -253,13 +319,13 @@ const PrintingPlanPanel = ({ runSql, apply, runSteps, onCreated, awaiting, getHe
                     Waiting for their model design run: {plan.held.filter((h) => h.state === AWAITING_RUN).map((h) => h.so.shop).join(', ')}
                 </Card>
             )}
-            {plan.held.some((h) => h.state === NOT_IN_PRODUCTION) && (
-                <Card className="p-3 text-xs text-slate-600">
-                    <div className="font-semibold text-slate-700">Not in a production batch yet, so not listed</div>
-                    {plan.held.filter((h) => h.state === NOT_IN_PRODUCTION).map(({ so }) => (
-                        <div key={so.id} className="mt-1">{so.orderId} ({so.id}) · {so.shop} · {so.model} {so.bagW}x{so.bagH}</div>
+            {groupsWaiting?.uncut.length > 0 && (
+                <details className="rounded-xl border border-slate-200 bg-white p-3 text-xs text-slate-600">
+                    <summary className="font-semibold text-slate-700">Not cut yet, so not listed · {groupsWaiting.uncut.length}</summary>
+                    {groupsWaiting.uncut.map((so) => (
+                        <div key={so.id} className="mt-1.5"><FactoryDate value={so.factoryDate} /> {so.orderId} ({so.id}) · {so.shop} · {so.model} {so.bagW}x{so.bagH}</div>
                     ))}
-                </Card>
+                </details>
             )}
             {plan.held.some((h) => h.state === 'PLAIN') && (
                 <p className="text-xs text-slate-500 px-1">{plural(plan.held.filter((h) => h.state === 'PLAIN').length, 'plain bag order')} left out (no printing).</p>
@@ -321,7 +387,7 @@ const OrderLine = ({ so, row, shots, onView, ticked, onToggle, orderMove, shopMo
                 ) : <span className="shrink-0 text-[11px] text-slate-400 py-1.5">{noShot}</span>}
             </div>
             <div className="mt-1 pl-7 text-xs text-slate-600">
-                {row.orderId} ({row.subOrderId}) · {row.model} · {row.size} · {row.gsm} GSM{row.bagColour ? ` · ${row.bagColour}` : ''} · {row.factoryDate}
+                <FactoryDate value={so.factoryDate} /> {row.orderId} ({row.subOrderId}) · {row.model} · {row.size} · {row.gsm} GSM{row.bagColour ? ` · ${row.bagColour}` : ''}
             </div>
             <div className="pl-7 flex flex-wrap items-baseline gap-x-2 text-xs">
                 <span className="font-semibold text-fuchsia-800">{row.printing}</span>

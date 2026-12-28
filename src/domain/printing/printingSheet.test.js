@@ -58,7 +58,7 @@ describe('bagsFor — how many to print', () => {
     });
 
     it('works a size or cloth outside the chart out from the cloth, marked approximate', () => {
-        const other = bagsFor({ ...balaji, bagW: '9', bagH: '11' });
+        const other = bagsFor({ ...balaji, bagW: '8', bagH: '11' });
         expect(other.approx).toBe(true);
         expect(other.count).toBeGreaterThan(1500);
         expect(bagsFor({ ...balaji, bagGsm: '60' }).approx).toBe(true);

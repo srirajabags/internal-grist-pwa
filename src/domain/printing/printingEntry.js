@@ -104,7 +104,9 @@ export const NEW_OUTPUT_COLUMNS = [
     ['Billing_Weight_Kg_', 'Numeric', 'Kgs for billing'],
     // Said by the material collector and the checking area (user, 26 Dec 2026).
     ['Materials_Kept', 'Bool', 'Bags/sheets kept at printing area'],
-    ['Checking_Done', 'Bool', 'Checking done']
+    ['Checking_Done', 'Bool', 'Checking done'],
+    // Why the shop went back to wait for the next list (printingJobs.PENDING).
+    ['Pending_Reason', 'Text', 'Pending reason']
 ];
 
 const blank = (v) => v === '' || v == null || String(v).trim() === '';

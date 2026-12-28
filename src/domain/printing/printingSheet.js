@@ -47,7 +47,7 @@ export const kgsFor = (so) => {
 // out to these. Handle 16x20 at 38 looks high beside 16x18 at 36, but both of
 // its rows say so.
 const PER_KG_80 = {
-    DCUT: { '10x14': 69, '12x14': 58, '12x16': 52, '12x18': 44, '14x18': 38, '14x20': 36, '16x20': 31 },
+    DCUT: { '9x11': 91, '10x14': 69, '12x14': 58, '12x16': 52, '12x18': 44, '14x18': 38, '14x20': 36, '16x18': 34, '16x20': 31 },
     HANDLE: { '14x20': 38, '16x18': 36, '16x20': 38 }
 };
 export const officePerKg = (so) => {
@@ -203,7 +203,7 @@ export const sheetRow = (so, i, perKg) => {
         shop: so.shop ?? '',
         city: so.city ?? '',
         model: modelText(so),
-        factoryDate: dateOf(so.factoryDate),
+        factoryDate: dateOf(so.factoryDate), factoryAt: num(so.factoryDate) || null,
         size: pressSize(so),
         gsm: so.bagGsm ?? '',
         bagColour: choiceText(so.bagColour),
