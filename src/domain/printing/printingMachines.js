@@ -111,6 +111,20 @@ export const isFullDesign = (so) => printingColours(so).includes(MULTI_COLOUR) |
 
 export const colourKey = (so) => (isFullDesign(so) ? MULTI_COLOUR : printingColours(so).join(' + '));
 
+// The order a press runs its inks in (user, 28 Dec 2026). An ink not named comes after these, a full design last;
+// a set of inks goes by its first, then its next.
+export const COLOUR_SEQUENCE = ['BLACK', 'BROWN', 'RED', 'ORANGE', 'MAGENTA', 'PURPLE', 'BLUE', 'GREEN'];
+const inkRanks = (key) => String(key ?? '').split('+').map((ink) => {
+    const i = COLOUR_SEQUENCE.indexOf(norm(ink));
+    if (i >= 0) return i;
+    return norm(ink) === MULTI_COLOUR ? COLOUR_SEQUENCE.length + 1 : COLOUR_SEQUENCE.length;
+}).sort((a, b) => a - b);
+export const byColour = (a, b) => {
+    const [x, y] = [inkRanks(a), inkRanks(b)];
+    for (let i = 0; i < Math.min(x.length, y.length); i += 1) if (x[i] !== y[i]) return x[i] - y[i];
+    return x.length - y.length || String(a ?? '').localeCompare(String(b ?? ''));
+};
+
 const LAMINATED = 'BOPP LAMINATED';
 const PLASTIC_LIKE = ['PLASTIC', 'BIO-DEGRADABLE'];
 

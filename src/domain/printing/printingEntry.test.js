@@ -192,7 +192,8 @@ describe('bags and sheets kept, then printed, then checked', () => {
     });
 
     it('waits for printed shops not checked, never those of Nov batches', () => {
-        const job = { outputs: [out(1), out(2, { kg: 5 }), out(3, { kg: 5, checked: true })] };
+        const job = { completed: true, outputs: [out(1), out(2, { kg: 5 }), out(3, { kg: 5, checked: true })] };
+        expect(waitingCheck(batch, { ...job, completed: false })).toEqual([]);
         expect(waitingCheck(batch, job).map((o) => o.id)).toEqual([2]);
         expect(waitingCheck({ ...batch, date: Date.UTC(2026, 10, 5) / 1000 }, job)).toEqual([]);
     });

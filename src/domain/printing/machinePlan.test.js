@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { planMachines, shareInks, pressCount, movedTo, chosenPresses, waitingByDay, listDay } from './machinePlan';
+import { planMachines, shareInks, pressCount, movedTo, chosenPresses, singleInks, waitingByDay, listDay } from './machinePlan';
 import { MACHINES, singlePress } from './printingMachines';
 
 // Pieces orders, so each one's work is plain: qty x 1.1 bags.
@@ -37,7 +37,7 @@ describe('planMachines — one batch per press', () => {
     it('shares single colour by ink across the presses running', () => {
         const plan = planMachines([so(1, 'BLACK'), so(2, 'BLACK'), so(3, 'BLUE'), so(4, 'RED', { qty: 100 })], { singlePresses: 2 });
         // BLACK 2,200 bags to press 1; BLUE 1,100 then RED 110 to press 2.
-        expect(machinesOf(plan)).toEqual({ [singlePress(1)]: [1, 2], [singlePress(2)]: [3, 4] });
+        expect(machinesOf(plan)).toEqual({ [singlePress(1)]: [1, 2], [singlePress(2)]: [4, 3] });
         expect(plan.machines[0].jobs.map((j) => j.colours)).toEqual(['BLACK']);
     });
 
@@ -131,5 +131,27 @@ describe('waitingByDay — orders not in a list yet, on the calendar (user, 26 D
         const orders = [so(1, 'RED', at), so(2, 'BLUE', at), so(3, 'RED', { ...at, print: 'NO PRINT' }), so(4, 'RED', { ...at, model: 'MISPRINT' }),
             so(5, 'RED', { factoryDate: day('2026-12-19') }), so(6, 'RED', { material: 'PLASTIC', model: 'DCUT', factoryDate: day('2026-12-18') })];
         expect(Object.fromEntries(waitingByDay(orders))).toEqual({ '2026-12-19': 2, '2026-12-18': 1 });
+    });
+});
+
+describe('a machine for a whole ink (user, 28 Dec 2026)', () => {
+    const queue = [so(1, 'BLACK'), so(2, 'BLUE'), so(3, 'GREEN'), so(4, ['BLUE', 'RED']), so(5, 'BLUE', { material: 'PLASTIC', model: 'DCUT' })];
+
+    it('sends blue and green to the double colour press, and nothing else', () => {
+        const plan = planMachines(queue, { singlePresses: 1, overrides: { inks: { BLUE: MACHINES.DOUBLE, GREEN: MACHINES.DOUBLE } } });
+        const got = machinesOf(plan);
+        expect(got[singlePress(1)]).toEqual([1]);
+        expect([...got[MACHINES.DOUBLE]].sort()).toEqual([2, 3, 4]);
+        expect(got[MACHINES.PLASTIC]).toEqual([5]);
+    });
+
+    it('lets a shop or order move win over its ink', () => {
+        expect(movedTo(queue[1], { inks: { BLUE: MACHINES.DOUBLE }, orders: { 2: singlePress(1) } })).toBe(singlePress(1));
+    });
+
+    it('offers the single colour inks in printing sequence, with where each goes', () => {
+        expect(singleInks(planMachines([...queue].reverse(), { singlePresses: 1, overrides: { inks: { BLUE: MACHINES.DOUBLE } } }))).toEqual([
+            { ink: 'BLACK', orders: 1, machines: [singlePress(1)] }, { ink: 'BLUE', orders: 1, machines: [MACHINES.DOUBLE] }, { ink: 'GREEN', orders: 1, machines: [singlePress(1)] }
+        ]);
     });
 });

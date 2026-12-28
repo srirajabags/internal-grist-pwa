@@ -533,6 +533,9 @@ const BatchDetail = ({ batch, runSql, apply, runSteps, canHandlePlates, canRun, 
                                 </Button>
                             </div>
                         )}
+                        {canCheck && !canRun && !job.modelDesign && !job.completed && (
+                            <p className="px-3 py-2 border-t border-slate-100 text-xs text-slate-500">Checking opens when all shops of {job.colours} are printed and it is finished.</p>
+                        )}
                         {canRun && !job.completed && (
                             <div className="p-3 border-t border-slate-100">
                                 {job.started ? (

@@ -4,7 +4,9 @@
 //   - every order goes to the press its kind suggests (printingMachines.js),
 //     unless the person making the batches moved it there by hand, or moved its
 //     whole shop (user, 22 Dec 2026: "give option to select machine or add that
-//     particular shops to particular machine")
+//     particular shops to particular machine"), or sent a whole single colour
+//     ink to another press for the day (user, 28 Dec 2026: blue and green are
+//     sometimes printed on the two colour machine)
 //   - single colour work is shared between however many of the three
 //     single-colour presses are running that day, which the person says
 //     (user, 22 Dec 2026), and it is shared by ink: an ink set never splits
@@ -18,7 +20,7 @@
 
 import {
     MACHINES, MACHINE_LIST, SINGLE_PRESSES, singlePress, machineKind, suggestedMachine,
-    printingState, colourKey, AWAITING_RUN, needsProduction, NOT_IN_PRODUCTION
+    printingState, colourKey, AWAITING_RUN, byColour, needsProduction, NOT_IN_PRODUCTION
 } from './printingMachines.js';
 import { batchPlan } from './printingJobs.js';
 import { printLoad, rowOrder } from './printingSheet.js';
@@ -29,10 +31,27 @@ const num = (v) => (typeof v === 'number' ? v : Number(v) || 0);
 export const pressCount = (n) => Math.min(SINGLE_PRESSES, Math.max(1, Math.floor(num(n)) || 1));
 
 // The press an order was sent to by hand, if it was: its own move first, then
-// its shop's. Either may name a single-colour press outright (SINGLE COLOUR
+// its shop's, then its ink's. Each may name a single-colour press outright (SINGLE COLOUR
 // OFFSET 2) or just the kind, to be shared out with the rest.
 export const movedTo = (so, overrides = {}) =>
-    overrides.orders?.[so.id] || (so.customer ? overrides.shops?.[so.customer] : null) || null;
+    overrides.orders?.[so.id] || (so.customer ? overrides.shops?.[so.customer] : null)
+    || (suggestedMachine(so) === MACHINES.SINGLE ? overrides.inks?.[colourKey(so)] : null) || null;
+
+// The single colour inks in the orders, in printing sequence, with where each is
+// going -- what the person picks a press for.
+export const singleInks = (plan) => {
+    const inks = new Map();
+    for (const { machine, subOrders } of plan?.machines || []) {
+        for (const so of subOrders) {
+            if (suggestedMachine(so) !== MACHINES.SINGLE) continue;
+            const ink = colourKey(so);
+            if (!inks.has(ink)) inks.set(ink, { ink, orders: 0, machines: new Set() });
+            inks.get(ink).orders += 1;
+            inks.get(ink).machines.add(machine);
+        }
+    }
+    return [...inks.values()].map((x) => ({ ...x, machines: [...x.machines] })).sort((a, b) => byColour(a.ink, b.ink));
+};
 
 // Ink sets to presses, biggest first, each to the least-loaded press; a tie
 // goes to the lower-numbered press. `start` is the work already on each press
@@ -53,7 +72,7 @@ export const shareInks = (groups, presses, start = {}) => {
 // The plan: presses in floor order, each with its orders, its jobs (one per ink
 // set) and the load it carries; and the orders held back, with why.
 //
-// opts = { singlePresses, overrides: { orders: {soId: machine}, shops: {customerId: machine} },
+// opts = { singlePresses, overrides: { orders: {soId: machine}, shops: {customerId: machine}, inks: {colourKey: machine} },
 //          awaitingRun: Set(soId), perKg, byProduction }
 //
 // byProduction: the orders were read with their production batch, so a cloth

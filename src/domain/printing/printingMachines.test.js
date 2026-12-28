@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import {
-    MACHINES, LIST_MAKER, canMakeLists, canCorrectFigures, MACHINE_LIST, printingColours, printingState, colourKey, suggestedMachine,
+    byColour, MACHINES, LIST_MAKER, canMakeLists, canCorrectFigures, MACHINE_LIST, printingColours, printingState, colourKey, suggestedMachine,
     machinesFor, operatorRoleFor, machineKind, singlePress, OPERATOR_ROLES, seesMachine
 } from './printingMachines';
 
@@ -163,5 +163,15 @@ describe('canCorrectFigures — a saved shop is closed to the operator (user, 26
         expect(canCorrectFigures([operatorRoleFor('SINGLE COLOUR'), 'PRINTING PLATES INCHARGE'])).toBe(false);
         expect(canCorrectFigures([operatorRoleFor('SINGLE COLOUR'), 'PRINTING LIST MAKER'])).toBe(true);
         expect(canCorrectFigures(['FACTORY PRINTING'])).toBe(true);
+    });
+});
+
+describe('byColour — the sequence inks are printed in (user, 28 Dec 2026)', () => {
+    it('runs black, brown, red, orange, magenta, purple, blue, green', () => {
+        const inks = ['GREEN', 'BLUE', 'PURPLE', 'MAGENTA', 'ORANGE', 'RED', 'BROWN', 'BLACK'];
+        expect([...inks].sort(byColour)).toEqual([...inks].reverse());
+    });
+    it('puts other inks after, a full design last, and a set by its first ink', () => {
+        expect(['MULTI COLOUR', 'GOLD', 'BLUE + RED', 'GREEN', 'RED'].sort(byColour)).toEqual(['RED', 'BLUE + RED', 'GREEN', 'GOLD', 'MULTI COLOUR']);
     });
 });

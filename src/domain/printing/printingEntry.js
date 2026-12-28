@@ -21,7 +21,7 @@
 //
 //   material collector   keeps its bags or sheets, and its plate, at the press
 //   operator             the printed quantity, once those are there
-//   checking area        misprint and wastage, once it is printed
+//   checking area        misprint and wastage, once the whole colour is printed
 //
 // Only the list maker and supervisors can correct what was saved.
 //
@@ -182,7 +182,9 @@ export const keepMaterialActions = (outputIds) => outputIds.map((id) => ['Update
 // Batches finished before the checking area had a screen (Nov 2026) were entered
 // whole by the operator, so nothing of theirs waits to be checked.
 const CHECKING_FROM = Date.UTC(2026, 11, 1) / 1000;
-export const waitingCheck = (batch, job) => (job?.modelDesign || Number(batch?.date) < CHECKING_FROM ? []
+// Checking comes at the end: once every shop of the colour is printed and the
+// colour finished (user, 28 Dec 2026).
+export const waitingCheck = (batch, job) => (job?.modelDesign || !job?.completed || Number(batch?.date) < CHECKING_FROM ? []
     : (job?.outputs || []).filter((out) => isRowSaved(batch.machine, out) && !out.checked));
 
 // One shop's misprint and wastage. The job's wastage is the sum of its shops',

@@ -21,7 +21,7 @@
 // carried over (user, 22 Dec 2026).
 
 import { choiceText } from '../../grist/gristValues.js';
-import { colourKey, isFullDesign, machineKind, MACHINES, MULTI_COLOUR } from './printingMachines.js';
+import { byColour, colourKey, isFullDesign, machineKind, MACHINES, MULTI_COLOUR } from './printingMachines.js';
 import { dcutBagCount } from '../production/printingList.js';
 
 const num = (v) => (typeof v === 'number' ? v : Number(v) || 0);
@@ -169,7 +169,7 @@ const bagTypeRank = (so) => {
 export const rowOrder = (a, b) => {
     const [aw, ah] = sizeParts(a);
     const [bw, bh] = sizeParts(b);
-    return printingText(a).localeCompare(printingText(b))
+    return byColour(printingText(a), printingText(b))
         || bagTypeRank(a) - bagTypeRank(b)
         || aw - bw || ah - bh
         || String(a.shop ?? '').localeCompare(String(b.shop ?? ''))

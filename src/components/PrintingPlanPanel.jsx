@@ -4,8 +4,8 @@ import Card from './Card';
 import Button from './Button';
 import AvailabilityCalendar from './AvailabilityCalendar';
 import DesignShotViewer from './DesignShotViewer';
-import { MACHINES, MACHINE_LIST, SINGLE_PRESSES, AWAITING_RUN, NOT_IN_PRODUCTION } from '../domain/printing/printingMachines';
-import { planMachines, chosenPresses, waitingByDay, listDay, LISTS_START } from '../domain/printing/machinePlan';
+import { MACHINES, MACHINE_LIST, SINGLE_PRESSES, singlePress, AWAITING_RUN, NOT_IN_PRODUCTION } from '../domain/printing/printingMachines';
+import { planMachines, chosenPresses, singleInks, waitingByDay, listDay, LISTS_START } from '../domain/printing/machinePlan';
 import { printingSheet, sheetRow, targetText } from '../domain/printing/printingSheet';
 import { proofQuery, latestShotsBySubOrder } from '../domain/printing/finalisationProof';
 import {
@@ -34,7 +34,7 @@ const PrintingPlanPanel = ({ runSql, apply, runSteps, onCreated, awaiting, getHe
     const [error, setError] = useState(null);
     const [presses, setPresses] = useState(1);
     const [skipped, setSkipped] = useState(() => new Set());
-    const [overrides, setOverrides] = useState({ orders: {}, shops: {} });
+    const [overrides, setOverrides] = useState({ orders: {}, shops: {}, inks: {} });
     const [open, setOpen] = useState(null);
     const [chosen, setChosen] = useState(() => new Set()); // presses to make now
     const [shots, setShots] = useState(null); // sub-order id -> attachment ids; null until known
@@ -165,6 +165,29 @@ const PrintingPlanPanel = ({ runSql, apply, runSteps, onCreated, awaiting, getHe
 
             {orders && orders.length === 0 && (
                 <Card className="p-6 text-center text-sm text-slate-500">No orders to print for these dates.</Card>
+            )}
+
+            {singleInks(plan).length > 0 && (
+                <Card className="p-3 space-y-2">
+                    <div className="font-semibold text-slate-800">Machine for each colour</div>
+                    <p className="text-xs text-slate-500">Left on Automatic, a colour goes to a single colour press. Choose the double colour machine for blue or green when they run there.</p>
+                    <div className="divide-y divide-slate-100">
+                        {singleInks(plan).map(({ ink, orders: n, machines }) => (
+                            <label key={ink} className="py-2 flex items-center gap-2">
+                                <span className="min-w-0 flex-1">
+                                    <span className="block text-sm font-semibold text-slate-800">{ink}</span>
+                                    <span className="block text-xs text-slate-500">{plural(n, 'order')} · {machines.join(', ')}</span>
+                                </span>
+                                <select value={overrides.inks[ink] || ''} onChange={(e) => move('inks', ink, e.target.value)}
+                                    className="w-44 shrink-0 border border-slate-200 rounded-lg px-2 py-2 text-sm text-slate-800 bg-white">
+                                    <option value="">Automatic</option>
+                                    {Array.from({ length: presses }, (_, i) => singlePress(i + 1)).map((m) => <option key={m} value={m}>{m}</option>)}
+                                    <option value={MACHINES.DOUBLE}>{MACHINES.DOUBLE}</option>
+                                </select>
+                            </label>
+                        ))}
+                    </div>
+                </Card>
             )}
 
             {plan.machines.length > 0 && (

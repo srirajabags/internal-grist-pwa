@@ -66,7 +66,7 @@ describe('batchPlan — jobs by ink set, an output per order (user, 22 Dec 2026)
     ]);
 
     it('makes one job per ink set', () => {
-        expect(plan.map((j) => j.colours)).toEqual(['BLUE + RED', 'RED']);
+        expect(plan.map((j) => j.colours)).toEqual(['RED', 'BLUE + RED']);
     });
 
     it('gives every order its own row, as the paper lists record each size', () => {
@@ -102,21 +102,21 @@ describe('batchesFromRows — batch, jobs, outputs and the orders behind them', 
     const subOrders = [so({ id: 40 }), so({ id: 41 }), so({ id: 42 })];
     const [b3, b4] = batchesFromRows(rows, outputs, subOrders);
 
-    it('nests jobs under their batch and keeps an empty batch', () => {
-        expect(b3.jobs.map((j) => [j.id, j.colours])).toEqual([[8, 'RED'], [9, 'BLACK']]);
+    it('nests jobs under their batch in printing sequence and keeps an empty batch', () => {
+        expect(b3.jobs.map((j) => [j.id, j.colours])).toEqual([[9, 'BLACK'], [8, 'RED']]);
         expect(b4.jobs).toEqual([]);
     });
 
     it('hangs each shop output and its orders on its job', () => {
-        const [out] = b3.jobs[0].outputs;
+        const [out] = b3.jobs[1].outputs;
         expect(out).toMatchObject({ id: 70, shop: 'Zara Textiles', subOrderIds: [40, 41], printedCount: 500 });
         expect(out.subOrders.map((x) => x.id)).toEqual([40, 41]);
-        expect(b3.jobs[1].outputs).toEqual([]);
+        expect(b3.jobs[0].outputs).toEqual([]);
     });
 
     it('reads reference lists from SQL JSON', () => {
-        expect(b3.jobs[0]).toMatchObject({ plates: [5, 6], damagedPlates: [6], subOrderIds: [40, 41] });
-        expect(b3.jobs[1].plates).toEqual([]);
+        expect(b3.jobs[1]).toMatchObject({ plates: [5, 6], damagedPlates: [6], subOrderIds: [40, 41] });
+        expect(b3.jobs[0].plates).toEqual([]);
     });
 });
 

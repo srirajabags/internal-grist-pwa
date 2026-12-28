@@ -25,7 +25,7 @@ import {
     ordersServedBy, PLATES_TABLE, SIDES_TABLE, MOVEMENTS_TABLE, COMPANY_PLATE, expiresOn
 } from './printingPlates.js';
 import { sideNo, sideRecords, setKey } from './plateSets.js';
-import { colourKey } from './printingMachines.js';
+import { byColour, colourKey } from './printingMachines.js';
 import { parseRackCodes } from './rackCodes.js';
 
 export const BATCHES_TABLE = 'Printing_Job_Batches';
@@ -311,6 +311,7 @@ export const batchesFromRows = (rows, outputRows = [], subOrders = []) => {
             plainItem: num(r.plain_item) || null, modelItem: num(r.model_item) || null
         });
     }
+    for (const batch of byId.values()) batch.jobs.sort((a, b) => byColour(a.colours, b.colours));
     return [...byId.values()];
 };
 
@@ -347,7 +348,7 @@ export const batchPlan = (subOrders) => {
         job.subOrders.push(so);
         job.outputs.push({ customer: num(so.customer) || null, shop: so.shop || '', subOrders: [so] });
     }
-    return [...jobs.values()].sort((a, b) => a.colours.localeCompare(b.colours));
+    return [...jobs.values()].sort((a, b) => byColour(a.colours, b.colours));
 };
 
 const refs = (ids) => ['L', ...ids];
