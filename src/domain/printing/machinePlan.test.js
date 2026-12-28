@@ -34,16 +34,29 @@ describe('shareInks — an ink set stays on one press, the work is balanced', ()
 });
 
 describe('planMachines — one batch per press', () => {
-    it('shares single colour by ink across the presses running', () => {
-        const plan = planMachines([so(1, 'BLACK'), so(2, 'BLACK'), so(3, 'BLUE'), so(4, 'RED', { qty: 100 })], { singlePresses: 2 });
-        // BLACK 2,200 bags to press 1; BLUE 1,100 then RED 110 to press 2.
-        expect(machinesOf(plan)).toEqual({ [singlePress(1)]: [1, 2], [singlePress(2)]: [4, 3] });
-        expect(plan.machines[0].jobs.map((j) => j.colours)).toEqual(['BLACK']);
+    const all = [so(1, 'BLACK'), so(2, 'BROWN'), so(3, 'RED'), so(4, 'ORANGE'), so(5, 'MAGENTA'), so(6, 'VIOLET'), so(7, 'PURPLE'), so(8, 'BLUE'), so(9, 'GREEN')];
+    it('keeps the inks that run together on their own press (user, 28 Dec 2026)', () => {
+        for (const singlePresses of [2, 3]) {
+            expect(machinesOf(planMachines(all, { singlePresses }))).toEqual({
+                [singlePress(1)]: [1, 2], [singlePress(2)]: [3, 4, 5, 7, 6], [MACHINES.DOUBLE]: [8, 9]
+            });
+        }
     });
 
-    it('puts all single colour on press 1 when only one runs', () => {
-        const plan = planMachines([so(1, 'BLACK'), so(3, 'BLUE')], { singlePresses: 1 });
-        expect(machinesOf(plan)).toEqual({ [singlePress(1)]: [1, 3] });
+    it('puts black to violet on press 1 when only one runs, blue and green still on the double', () => {
+        expect(machinesOf(planMachines(all, { singlePresses: 1 }))).toEqual({
+            [singlePress(1)]: [1, 2, 3, 4, 5, 7, 6], [MACHINES.DOUBLE]: [8, 9]
+        });
+    });
+
+    it('gives an ink with no press of its own to the least busy single press', () => {
+        const plan = planMachines([so(1, 'BLACK'), so(2, 'RED', { qty: 100 }), so(3, 'GOLD')], { singlePresses: 2 });
+        expect(machinesOf(plan)).toEqual({ [singlePress(1)]: [1], [singlePress(2)]: [2, 3] });
+    });
+
+    it('sends a black order moved to a press not running back to its own press', () => {
+        const plan = planMachines([so(1, 'BLACK'), so(2, 'RED', { qty: 100 })], { singlePresses: 2, overrides: { orders: { 1: singlePress(3) } } });
+        expect(machinesOf(plan)).toEqual({ [singlePress(1)]: [1], [singlePress(2)]: [2] });
     });
 
     it('moves a shop, or one order, to the press the person chose', () => {
@@ -148,11 +161,11 @@ describe('waitingGroups — production batches, not dates (user, 28 Dec 2026)', 
 describe('a machine for a whole ink (user, 28 Dec 2026)', () => {
     const queue = [so(1, 'BLACK'), so(2, 'BLUE'), so(3, 'GREEN'), so(4, ['BLUE', 'RED']), so(5, 'BLUE', { material: 'PLASTIC', model: 'DCUT' })];
 
-    it('sends blue and green to the double colour press, and nothing else', () => {
-        const plan = planMachines(queue, { singlePresses: 1, overrides: { inks: { BLUE: MACHINES.DOUBLE, GREEN: MACHINES.DOUBLE } } });
+    it('moves blue to a single colour press for the day, and nothing else', () => {
+        const plan = planMachines(queue, { singlePresses: 1, overrides: { inks: { BLUE: singlePress(1) } } });
         const got = machinesOf(plan);
-        expect(got[singlePress(1)]).toEqual([1]);
-        expect([...got[MACHINES.DOUBLE]].sort()).toEqual([2, 3, 4]);
+        expect(got[singlePress(1)]).toEqual([1, 2]);
+        expect([...got[MACHINES.DOUBLE]].sort()).toEqual([3, 4]);
         expect(got[MACHINES.PLASTIC]).toEqual([5]);
     });
 
@@ -161,8 +174,8 @@ describe('a machine for a whole ink (user, 28 Dec 2026)', () => {
     });
 
     it('offers the single colour inks in printing sequence, with where each goes', () => {
-        expect(singleInks(planMachines([...queue].reverse(), { singlePresses: 1, overrides: { inks: { BLUE: MACHINES.DOUBLE } } }))).toEqual([
-            { ink: 'BLACK', orders: 1, machines: [singlePress(1)] }, { ink: 'BLUE', orders: 1, machines: [MACHINES.DOUBLE] }, { ink: 'GREEN', orders: 1, machines: [singlePress(1)] }
+        expect(singleInks(planMachines([...queue].reverse(), { singlePresses: 1, overrides: { inks: { BLUE: singlePress(1) } } }))).toEqual([
+            { ink: 'BLACK', orders: 1, machines: [singlePress(1)] }, { ink: 'BLUE', orders: 1, machines: [singlePress(1)] }, { ink: 'GREEN', orders: 1, machines: [MACHINES.DOUBLE] }
         ]);
     });
 });

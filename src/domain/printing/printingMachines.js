@@ -113,7 +113,17 @@ export const colourKey = (so) => (isFullDesign(so) ? MULTI_COLOUR : printingColo
 
 // The order a press runs its inks in (user, 28 Dec 2026). An ink not named comes after these, a full design last;
 // a set of inks goes by its first, then its next.
-export const COLOUR_SEQUENCE = ['BLACK', 'BROWN', 'RED', 'ORANGE', 'MAGENTA', 'PURPLE', 'BLUE', 'GREEN'];
+export const COLOUR_SEQUENCE = ['BLACK', 'BROWN', 'RED', 'ORANGE', 'MAGENTA', 'PURPLE', 'VIOLET', 'BLUE', 'ROYAL BLUE', 'GREEN'];
+
+// The single colour inks that always run together, and on which press (user,
+// 28 Dec 2026). Grist has both VIOLET and PURPLE, and both BLUE and ROYAL BLUE.
+// Any other ink goes to the single colour press with the least work.
+export const INK_HOMES = [
+    { inks: ['BLACK', 'BROWN'], machine: singlePress(1) },
+    { inks: ['RED', 'ORANGE', 'MAGENTA', 'PURPLE', 'VIOLET'], machine: singlePress(2) },
+    { inks: ['BLUE', 'ROYAL BLUE', 'GREEN'], machine: MACHINES.DOUBLE }
+];
+export const inkHome = (ink) => INK_HOMES.find((h) => h.inks.includes(norm(ink)))?.machine || null;
 const inkRanks = (key) => String(key ?? '').split('+').map((ink) => {
     const i = COLOUR_SEQUENCE.indexOf(norm(ink));
     if (i >= 0) return i;

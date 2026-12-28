@@ -7,10 +7,13 @@
 //     particular shops to particular machine"), or sent a whole single colour
 //     ink to another press for the day (user, 28 Dec 2026: blue and green are
 //     sometimes printed on the two colour machine)
-//   - single colour work is shared between however many of the three
-//     single-colour presses are running that day, which the person says
-//     (user, 22 Dec 2026), and it is shared by ink: an ink set never splits
-//     across two presses, since each press is dressed once per ink
+//   - single colour inks have a fixed press (INK_HOMES; user, 28 Dec 2026):
+//     black and brown on one, red to violet on another, blue and green on the
+//     two colour machine. With one single colour press running it takes both
+//     of the first two
+//   - any other ink is shared between the single colour presses running that
+//     day, which the person says (user, 22 Dec 2026). It is shared by ink: an
+//     ink never splits across two presses, since each is dressed once per ink
 //   - plain bags are left out (user, 22 Dec 2026)
 //
 // Sharing by ink: the biggest ink set first, each to the press with the least
@@ -20,7 +23,7 @@
 
 import {
     MACHINES, MACHINE_LIST, SINGLE_PRESSES, singlePress, machineKind, suggestedMachine,
-    printingState, colourKey, AWAITING_RUN, byColour, needsProduction, NOT_IN_PRODUCTION
+    printingState, colourKey, inkHome, AWAITING_RUN, byColour, needsProduction, NOT_IN_PRODUCTION
 } from './printingMachines.js';
 import { batchPlan } from './printingJobs.js';
 import { printLoad, rowOrder } from './printingSheet.js';
@@ -93,9 +96,14 @@ export const planMachines = (subOrders, opts = {}) => {
         if (state !== 'PRINT') { held.push({ so, state }); continue; }
         if (opts.awaitingRun?.has?.(Number(so.id))) { held.push({ so, state: AWAITING_RUN }); continue; }
         if (opts.byProduction && needsProduction(so) && !so.productionDate) { held.push({ so, state: NOT_IN_PRODUCTION }); continue; }
-        const target = movedTo(so, opts.overrides) || suggestedMachine(so);
-        // A move to a press that is not running today joins the shared pool.
-        if (target === MACHINES.SINGLE || (machineKind(target) === MACHINES.SINGLE && !presses.includes(target))) pool.push(so);
+        const suggested = suggestedMachine(so);
+        const home = suggested === MACHINES.SINGLE ? inkHome(colourKey(so)) : null;
+        let target = movedTo(so, opts.overrides) || home || suggested;
+        const running = (m) => machineKind(m) !== MACHINES.SINGLE || presses.includes(m);
+        // A move to a single press that is not running today falls back to the
+        // ink's own press, and failing that joins the shared pool.
+        if (target !== MACHINES.SINGLE && !running(target) && home) target = home;
+        if (target === MACHINES.SINGLE || !running(target)) pool.push(so);
         else put(target, so);
     }
 

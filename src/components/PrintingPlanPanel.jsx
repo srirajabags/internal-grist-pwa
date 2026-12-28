@@ -36,7 +36,7 @@ const PrintingPlanPanel = ({ runSql, apply, runSteps, onCreated, awaiting, getHe
     const [waiting, setWaiting] = useState(null); // every order not in a list yet
     const [loading, setLoading] = useState(true);
     const [error, setError] = useState(null);
-    const [presses, setPresses] = useState(1);
+    const [presses, setPresses] = useState(2); // one for black and brown, one for red to violet
     const [skipped, setSkipped] = useState(() => new Set());
     const [overrides, setOverrides] = useState({ orders: {}, shops: {}, inks: {} });
     const [open, setOpen] = useState(null);
@@ -236,7 +236,7 @@ const PrintingPlanPanel = ({ runSql, apply, runSteps, onCreated, awaiting, getHe
             {singleInks(plan).length > 0 && (
                 <Card className="p-3 space-y-2">
                     <div className="font-semibold text-slate-800">Machine for each colour</div>
-                    <p className="text-xs text-slate-500">Left on Automatic, a colour goes to a single colour press. Choose the double colour machine for blue or green when they run there.</p>
+                    <p className="text-xs text-slate-500">Automatic: black and brown on one single colour press, red, orange, magenta and violet on the other, blue and green on the double colour machine. Change a colour here only if it runs elsewhere today.</p>
                     <div className="divide-y divide-slate-100">
                         {singleInks(plan).map(({ ink, orders: n, machines }) => (
                             <label key={ink} className="py-2 flex items-center gap-2">
