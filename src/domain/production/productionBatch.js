@@ -173,7 +173,8 @@ export const modelSheetFloorKg = (subOrders, rate, only) => {
 export const MATERIAL_MAP = {
     'NW REGULAR': 'NW REGULAR',
     'NW VIRGIN': 'NW VIRGIN',
-    'NW BOPP': 'NW BOPP'
+    'NW BOPP': 'NW BOPP',
+    'NW OUTSIDE LAMINATION': 'NW OUTSIDE LAMINATION'
 };
 
 import { parseChoiceList, firstChoice } from '../../grist/gristValues';
@@ -959,7 +960,9 @@ const PIECES_PER_BAG = {
 // +2″ roll-width allowance). Everything else quotes the bag-piece count directly.
 // Returns null when a weight order lacks the geometry to size it.
 const bagPieces = (so) => {
-    if (norm(so.Model) === 'HANDLE') {
+    // A HANDLE line quoted in pieces (the BOPP multicolour handle bag is sold by
+    // the piece) already states its bag count; only a kg line is backed out.
+    if (norm(so.Model) === 'HANDLE' && norm(so.Quantity_Type) !== 'PIECES') {
         const w = num(so.Bag_Width), h = num(so.Bag_Height), gsm = num(so.Bag_GSM);
         if (!w || !h || !gsm) return null;
         const massPerPiece = (w * (h * 2 + 2) * gsm) / PIECE_TO_KG_DIVISOR;
@@ -1138,6 +1141,13 @@ const orderedQty = (batchType, so) => {
     if (needsPieceConversion(batchType, so)) {
         const kg = sheetPiecesToKg(batchType, so);
         if (kg != null) return kg;
+    }
+    // A D-cut or HANDLE line quoted in pieces is cut from a roll weighed in kg:
+    // pieces x one bag's flat cloth (the owner's costing formula). Reading the
+    // count as kg turned 4,000 handle bags into a 4,000 kg roll requirement.
+    if (batchType === 'ROLLS TO DCUT' && norm(so.Quantity_Type) === 'PIECES') {
+        const per = bagClothKg(batchType, so);
+        if (per > 0) return num(so.Quantity) * per;
     }
     return num(so.Quantity);
 };

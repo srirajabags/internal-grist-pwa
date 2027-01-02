@@ -175,3 +175,18 @@ describe('byColour — the sequence inks are printed in (user, 28 Dec 2026)', ()
         expect(['MULTI COLOUR', 'GOLD', 'BLUE + RED', 'GREEN', 'RED'].sort(byColour)).toEqual(['RED', 'BLUE + RED', 'GREEN', 'GOLD', 'MULTI COLOUR']);
     });
 });
+
+describe('dark-colour bags go to the screen press (user, 2 Jan 2027)', () => {
+    it('sends a black handle bag to screen print', () => {
+        expect(suggestedMachine({ model: 'HANDLE', material: 'NON-WOVEN', bagColour: '["BLACK"]', printingColour: '["SILVER"]' }))
+            .toBe(MACHINES.SCREEN);
+    });
+    it('sends a DARK colour bag to screen print', () => {
+        expect(suggestedMachine({ model: 'HANDLE', material: 'BOPP LAMINATED', bagColour: '["DARK GREEN"]', printingColour: '["WHITE"]' }))
+            .toBe(MACHINES.SCREEN);
+    });
+    it('leaves a white bag on the offset press', () => {
+        expect(suggestedMachine({ model: 'HANDLE', material: 'NON-WOVEN', bagColour: '["WHITE"]', printingColour: '["BLACK"]' }))
+            .toBe(MACHINES.SINGLE);
+    });
+});

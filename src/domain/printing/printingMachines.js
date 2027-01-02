@@ -145,6 +145,11 @@ const PLASTIC_LIKE = ['PLASTIC', 'BIO-DEGRADABLE'];
 export const needsProduction = (so) => ![...PLASTIC_LIKE, 'RAFIA'].includes(norm(so?.material)) && norm(so?.model) !== 'BOX BAG';
 export const NOT_IN_PRODUCTION = 'NOT IN PRODUCTION';
 
+// A bag in one of the dark colours (DARK PURPLE, DARK GREEN, ... or BLACK).
+export const isDarkBag = (so) => parseChoiceList(so?.bagColour)
+    .map(norm)
+    .some((c) => c === 'BLACK' || c.startsWith('DARK '));
+
 // The kind of press an order runs on.
 //
 //   box bag                           screen print -- ready dark-colour bags
@@ -161,6 +166,10 @@ export const suggestedMachine = (so) => {
     // Dark-colour box bags are ready bags printed on the screen press, whatever
     // their ink count or plate (Model BOX BAG, Grist 24 Dec 2026).
     if (model === 'BOX BAG') return MACHINES.SCREEN;
+    // Offset ink does not show on dark cloth, so any dark-colour bag goes to the
+    // screen press too -- KPR Fashions' black outside lamination handle bag
+    // (user, 2 Jan 2027: "dark colour bags separate list for screen print").
+    if (isDarkBag(so)) return MACHINES.SCREEN;
     if (norm(so?.plate) === 'STEREO' || model === 'UCUT' || material === 'RAFIA') return MACHINES.STEREO;
     if (isFullDesign(so)) {
         return material === LAMINATED && ['DCUT', 'HANDLE'].includes(model) ? MACHINES.THREE : MACHINES.FOUR;

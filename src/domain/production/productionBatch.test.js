@@ -339,3 +339,35 @@ describe('pressing handles wait for their bags', () => {
         expect(plan([so(1, true)]).awaitingSheetsCount).toBe(0);
     });
 });
+
+describe('cut bags quoted in pieces', () => {
+    // Tejasri Fashions #116777: 4,000 BOPP multicolour handle bags, 15x18, 80 GSM.
+    const handle = {
+        id: 1, Model: 'HANDLE', Material: 'BOPP LAMINATED', Roll_Material: 'NW BOPP', Bag_Colour: 'WHITE',
+        Bag_GSM: '80', Bag_Width: '15', Bag_Height: '18', Handle_Colour: 'WHITE',
+        Quantity: 4000, Quantity_Type: 'PIECES'
+    };
+    const perBag = (15 * 38 * 80) / 1550000;     // owner's formula: w x 2(h+1) x GSM / 1550 g
+
+    it('turns the piece count into roll kg for the D-cut machine', () => {
+        expect(effectiveQty('ROLLS TO DCUT', handle, 0)).toBeCloseTo(4000 * perBag, 6);
+        expect(effectiveQty('ROLLS TO DCUT', handle, 0)).toBeLessThan(120);
+    });
+
+    it('still reads a kg line as kg', () => {
+        const kg = { ...handle, Quantity: 40, Quantity_Type: 'WEIGHT (KG)' };
+        expect(effectiveQty('ROLLS TO DCUT', kg, 0)).toBe(40);
+    });
+
+    it('converts a D-cut line quoted in pieces with its +4 inch blank', () => {
+        const dcut = { ...handle, Model: 'DCUT', Quantity: 1000 };
+        expect(effectiveQty('ROLLS TO DCUT', dcut, 0)).toBeCloseTo(1000 * (15 * 40 * 80) / 1550000, 6);
+    });
+
+    it('makes handles for the pieces ordered, not for kg read as a count', () => {
+        // 4,000 bags x 2 handles = 80 bundles of 100
+        const kg = effectiveQty('ROLLS TO HANDLES', handle, 0);
+        const asKg = effectiveQty('ROLLS TO HANDLES', { ...handle, Quantity: 4000 * perBag, Quantity_Type: 'WEIGHT (KG)' }, 0);
+        expect(kg).toBeCloseTo(asKg, 6);
+    });
+});

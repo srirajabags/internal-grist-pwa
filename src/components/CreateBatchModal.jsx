@@ -1183,6 +1183,11 @@ const qtyLabel = (batchType, so, unit) => {
     }
     if (!needsPieceConversion(batchType, so)) {
         const planned = effectiveQty(batchType, so);
+        // A cut-bag line quoted in pieces: the count it was ordered in, then the
+        // roll kg that count takes.
+        if (norm(so.Quantity_Type) === 'PIECES' && String(unit).trim() === 'kg') {
+            return `${qty.toLocaleString('en-IN')} pcs · ${planned.toFixed(2)} kg`;
+        }
         return Math.abs(planned - qty) < 0.005
             ? `${qty}${unit}`
             : `${qty}${unit} · ${planned.toFixed(2)}${unit}`;
