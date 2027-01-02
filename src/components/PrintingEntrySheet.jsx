@@ -24,7 +24,7 @@ const clearDraft = (job) => {
     try { localStorage.removeItem(draftKey(job)); } catch { /* nothing */ }
 };
 
-const PrintingEntrySheet = ({ machine, job, progress, canCorrect, plates, busy, savingRow, onClose, onSaveRow, onFinish, runSql, getHeaders, getUrl }) => {
+const PrintingEntrySheet = ({ machine, job, progress, canCorrect, plates, busy, savingRow, onClose, onSaveRow, onNotPrinted, onFinish, runSql, getHeaders, getUrl }) => {
     // Rows in the list's order; an output from before 22 Dec can hold more
     // than one order, and shows its first.
     const sheet = useMemo(() => printingSheet(machine, job.outputs.flatMap((o) => o.subOrders.slice(0, 1))), [machine, job]);
@@ -37,10 +37,14 @@ const PrintingEntrySheet = ({ machine, job, progress, canCorrect, plates, busy, 
     // here only while it is being corrected.
     const [rows, setRows] = useState(() => draft?.rows || {});
     const [damaged, setDamaged] = useState(() => new Set(draft?.damaged || job.damagedPlates || []));
+    // Plates given a status here. Nothing is chosen beforehand, so each one is
+    // looked at (user, 2 Jan 2027).
+    const [marked, setMarked] = useState(() => new Set(draft?.marked || []));
+    const [asking, setAsking] = useState(null); // the shop that could not be printed
     const [tried, setTried] = useState(() => new Set());
     const key = job.id;
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    useEffect(() => { writeDraft(job, { rows, damaged: [...damaged] }); }, [key, rows, damaged]);
+    useEffect(() => { writeDraft(job, { rows, damaged: [...damaged], marked: [...marked] }); }, [key, rows, damaged, marked]);
 
     const left = unsavedRows(machine, job).length;
     const correcting = canCorrect ? outputs.filter((o) => isRowSaved(machine, o) && rows[o.id]).length : 0;
@@ -61,17 +65,26 @@ const PrintingEntrySheet = ({ machine, job, progress, canCorrect, plates, busy, 
     const saveRow = async (out) => {
         const row = rows[out.id];
         setTried((prev) => new Set(prev).add(out.id));
-        if (rowProblems(machine, out.subOrders[0], row).length) return;
+        if (rowProblems(machine, out.subOrders[0], row).length || unmarked(out).length) return;
         if (await onSaveRow(out, row, [...damaged])) {
             dropRow(out.id);
             setTried((prev) => { const next = new Set(prev); next.delete(out.id); return next; });
         }
     };
-    const toggle = (id) => setDamaged((prev) => {
-        const next = new Set(prev);
-        if (next.has(id)) next.delete(id); else next.add(id);
-        return next;
-    });
+    const unmarked = (out) => (isRowSaved(machine, out) ? [] : rowPlates(job, out, plates).filter((p) => !marked.has(p.id)));
+    const setStatus = (id, bad) => {
+        setMarked((prev) => new Set(prev).add(id));
+        setDamaged((prev) => {
+            const next = new Set(prev);
+            if (bad) next.add(id); else next.delete(id);
+            return next;
+        });
+    };
+    const notPrinted = async (out) => {
+        setTried((prev) => new Set(prev).add(out.id));
+        if (unmarked(out).length) return;
+        if (await onNotPrinted(out, [...damaged])) { dropRow(out.id); setAsking(null); }
+    };
 
     return createPortal(
         <div className="fixed inset-0 z-50 bg-slate-50 flex flex-col">
@@ -94,7 +107,7 @@ const PrintingEntrySheet = ({ machine, job, progress, canCorrect, plates, busy, 
                     const fields = entryFields(machine, so);
                     const isSaved = isRowSaved(machine, out);
                     const editing = !isSaved || (canCorrect && Boolean(rows[out.id]));
-                    const mine = tried.has(out.id) ? rowProblems(machine, so, rows[out.id]) : [];
+                    const mine = tried.has(out.id) ? [...(asking === out.id ? [] : rowProblems(machine, so, rows[out.id])), ...(unmarked(out).length ? ['mark the plate Good or Damaged'] : [])] : [];
                     const own = rowPlates(job, out, plates);
                     const auto = autoFigures(machine, so, rows[out.id]);
                     const savingThis = savingRow === out.id;
@@ -129,12 +142,12 @@ const PrintingEntrySheet = ({ machine, job, progress, canCorrect, plates, busy, 
                                     ))}
                                     {own.map((p) => (
                                         <div key={p.id} role="group" aria-label={`Plate status ${plateLabel(p)}`}>
-                                            <div className="text-xs font-medium text-slate-600">Plate status after printing · {plateLabel(p)}</div>
+                                            <div className="text-xs font-medium text-slate-600">Plate status · {plateLabel(p)}</div>
                                             <div className="mt-1 grid grid-cols-2 gap-2">
-                                                {[[false, 'Good', 'bg-emerald-600 border-emerald-600'], [true, 'Damaged', 'bg-rose-600 border-rose-600']].map(([bad, label, on]) => (
-                                                    <button key={label} type="button" disabled={savingThis} aria-pressed={damaged.has(p.id) === bad}
-                                                        onClick={() => { if (damaged.has(p.id) !== bad) toggle(p.id); }}
-                                                        className={`py-2.5 rounded-lg border text-sm font-semibold ${damaged.has(p.id) === bad ? `${on} text-white` : 'bg-white border-slate-300 text-slate-600'}`}>
+                                                {[[false, 'Good', 'bg-emerald-600 border-emerald-600'], [true, 'Damaged', 'bg-rose-600 border-rose-600']].map(([bad, label, on]) => [bad, label, on, (isSaved || marked.has(p.id)) && damaged.has(p.id) === bad]).map(([bad, label, on, chosen]) => (
+                                                    <button key={label} type="button" disabled={savingThis} aria-pressed={chosen}
+                                                        onClick={() => setStatus(p.id, bad)}
+                                                        className={`py-2.5 rounded-lg border text-sm font-semibold ${chosen ? `${on} text-white` : 'bg-white border-slate-300 text-slate-600'}`}>
                                                         {label}
                                                     </button>
                                                 ))}
@@ -155,13 +168,24 @@ const PrintingEntrySheet = ({ machine, job, progress, canCorrect, plates, busy, 
                                             {savingThis ? 'Saving…' : 'Save this shop'}
                                         </button>
                                     </div>
+                                    {!isSaved && (asking === out.id ? (
+                                        <div className="rounded-lg bg-amber-50 border border-amber-200 p-3 text-sm text-amber-900">
+                                            Not printed because of the plate? This shop leaves the list and goes to Pending for the next list.
+                                            <div className="mt-2 flex gap-2">
+                                                <button type="button" disabled={savingThis} onClick={() => setAsking(null)} className="px-4 py-2.5 rounded-lg border border-slate-300 bg-white text-slate-700 font-semibold">Back</button>
+                                                <button type="button" disabled={Boolean(savingRow) || busy} onClick={() => notPrinted(out)} className="flex-1 py-2.5 rounded-lg bg-amber-600 text-white font-semibold disabled:opacity-60">Yes, move to Pending</button>
+                                            </div>
+                                        </div>
+                                    ) : (
+                                        <button type="button" disabled={Boolean(savingRow) || busy} onClick={() => setAsking(out.id)} className="w-full py-1 text-sm font-semibold text-amber-800 underline">Not printed: plate problem</button>
+                                    ))}
                                 </>
                             ) : (
                                 <div className="flex items-center gap-2 rounded-lg bg-emerald-50 border border-emerald-200 px-3 py-2">
                                     <CheckCircle2 size={18} className="text-emerald-600 shrink-0" />
                                     <div className="flex-1 min-w-0 text-sm text-emerald-900 tabular-nums">
                                         <b>Saved</b>{enteredFigures(machine, out).map((f) => <span key={f.label}> · {f.label} <b>{f.value}</b></span>)}
-                                        {own.filter((p) => damaged.has(p.id)).map((p) => <span key={p.id}> · Plate {plateLabel(p)} <b>damaged</b></span>)}
+                                        {own.map((p) => <span key={p.id}> · Plate {plateLabel(p)} <b className={damaged.has(p.id) ? 'text-rose-700' : ''}>{damaged.has(p.id) ? 'damaged' : 'good'}</b></span>)}
                                     </div>
                                     {canCorrect && (
                                         <button type="button" onClick={() => setRows((prev) => ({ ...prev, [out.id]: rowFromFigures(machine, out) }))}

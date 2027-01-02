@@ -308,7 +308,8 @@ export const batchesFromRows = (rows, outputRows = [], subOrders = []) => {
         if (r.job_id == null) continue;
         const ids = refList(r.sub_orders);
         // Every order of the ink went to the next list: nothing left to print.
-        if (!ids.length && !modelJobs.has(num(r.job_id))) continue;
+        // A job still holding a plate stays, so the plate is given back.
+        if (!ids.length && !modelJobs.has(num(r.job_id)) && !refList(r.plates).length) continue;
         byId.get(id).jobs.push({
             id: num(r.job_id), colours: r.colours || '',
             subOrderIds: ids, subOrders: ids.map((x) => soById.get(x)).filter(Boolean),
@@ -523,6 +524,22 @@ export const stockMissingActions = (job, out, plates) => {
         }],
         ...pendingActions([out.id], PENDING.STOCK),
         ...[...byDesign.values()].flatMap((sides) => designActionBundle(sides, 'RETURNED', { jobId: job.id, notes: 'Bags not available; not printed' }))
+    ];
+};
+
+// A shop the operator could not print for its plate (user, 2 Jan 2027): it goes
+// to the next list. The plate stays with the job, damaged or not, and goes back
+// or is retired with the rest. When it was the last shop the ink is finished.
+export const notPrintedActions = (job, out, damaged = []) => {
+    const gone = new Set(out.subOrderIds);
+    const staying = (job.subOrders || []).filter((so) => !gone.has(so.id));
+    return [
+        ['UpdateRecord', JOBS_TABLE, job.id, {
+            Sub_Orders: refs(staying.map((so) => so.id)),
+            Damaged_Plates: refs(damaged.filter((id) => (job.plates || []).includes(id))),
+            ...(staying.length ? {} : { Printing_Completed: true })
+        }],
+        ...pendingActions([out.id], PENDING.PLATE)
     ];
 };
 

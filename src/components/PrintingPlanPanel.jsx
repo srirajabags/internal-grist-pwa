@@ -5,7 +5,7 @@ import Button from './Button';
 import { FactoryDate, FactoryDays } from './FactoryDate';
 import DesignShotViewer from './DesignShotViewer';
 import { MACHINES, MACHINE_LIST, SINGLE_PRESSES, singlePress, AWAITING_RUN } from '../domain/printing/printingMachines';
-import { planMachines, chosenPresses, singleInks, waitingGroups, upToFactoryDay, LISTS_START } from '../domain/printing/machinePlan';
+import { planMachines, chosenPresses, singleInks, waitingGroups, coverDays, LISTS_START } from '../domain/printing/machinePlan';
 import { printingSheet, sheetRow, targetText } from '../domain/printing/printingSheet';
 import { proofQuery, latestShotsBySubOrder } from '../domain/printing/finalisationProof';
 import {
@@ -17,6 +17,7 @@ const plural = (n, word) => `${n} ${word}${n === 1 ? '' : (word.endsWith('ch') ?
 const ymd = (d) => d.toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' });
 const daysAgo = (n) => ymd(new Date(Date.now() - n * 86400000));
 const TYPE_TEXT = { 'ROLLS TO DCUT': 'D-cut', 'ROLLS TO SHEETS': 'Sheets', 'ROLLS TO PRESSING HANDLES': 'Pressing handles' };
+const COVER_TEXT = { [MACHINES.PLASTIC]: 'Plastic covers', [MACHINES.STEREO]: 'Stereo covers', [MACHINES.SCREEN]: 'Dark bags' };
 const PENDING_TEXT = { 'PLATE NOT AVAILABLE': 'Plate was not available', 'STOCK NOT AVAILABLE': 'Bags/sheets were not available' };
 const dayText = (day) => new Date(`${day}T00:00:00Z`).toLocaleDateString('en-GB', { day: '2-digit', month: 'short', timeZone: 'UTC' });
 // A Grist Date is midnight UTC of that day.
@@ -31,8 +32,7 @@ const dateToEpoch = (d) => Date.parse(`${d}T00:00:00Z`) / 1000;
 // screen to go through (user, 23 Dec 2026).
 const PrintingPlanPanel = ({ runSql, apply, runSteps, onCreated, awaiting, getHeaders, getUrl }) => {
     const [ticked, setTicked] = useState(() => new Set()); // production batches
-    const [covers, setCovers] = useState(false);
-    const [coversTo, setCoversTo] = useState(daysAgo(0));
+    const [coverTicks, setCoverTicks] = useState(() => new Set()); // press and factory date of covers
     const [waiting, setWaiting] = useState(null); // every order not in a list yet
     const [loading, setLoading] = useState(true);
     const [error, setError] = useState(null);
@@ -56,6 +56,7 @@ const PrintingPlanPanel = ({ runSql, apply, runSteps, onCreated, awaiting, getHe
             setSkipped(new Set());
             setChosen(new Set());
             setTicked(new Set());
+            setCoverTicks(new Set());
             setShots(null);
             const proof = proofQuery(found.map((so) => so.id));
             if (proof) {
@@ -73,12 +74,17 @@ const PrintingPlanPanel = ({ runSql, apply, runSteps, onCreated, awaiting, getHe
     useEffect(() => { load(); }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
     const groupsWaiting = useMemo(() => waiting && waitingGroups(waiting, awaiting), [waiting, awaiting]);
-    const coverOrders = useMemo(() => upToFactoryDay(groupsWaiting?.covers, coversTo), [groupsWaiting, coversTo]);
+    const coverPresses = useMemo(() => coverDays(groupsWaiting?.covers), [groupsWaiting]);
     const orders = useMemo(() => groupsWaiting && [
         ...groupsWaiting.pending,
         ...groupsWaiting.batches.filter((b) => ticked.has(b.id)).flatMap((b) => b.orders),
-        ...(covers ? coverOrders : [])
-    ], [groupsWaiting, ticked, covers, coverOrders]);
+        ...coverPresses.flatMap((c) => c.days).filter((d) => coverTicks.has(d.key)).flatMap((d) => d.orders)
+    ], [groupsWaiting, ticked, coverPresses, coverTicks]);
+    const tickDays = (keys, on) => setCoverTicks((prev) => {
+        const next = new Set(prev);
+        for (const key of keys) { if (on) next.add(key); else next.delete(key); }
+        return next;
+    });
     const tickBatch = (id) => setTicked((prev) => {
         const next = new Set(prev);
         if (next.has(id)) next.delete(id); else next.add(id);
@@ -199,23 +205,29 @@ const PrintingPlanPanel = ({ runSql, apply, runSteps, onCreated, awaiting, getHe
                     </div>
                 )}
 
-                {groupsWaiting?.covers.length > 0 && (
-                    <div className={`rounded-lg border px-3 py-2.5 ${covers ? 'border-fuchsia-500 bg-fuchsia-50' : 'border-slate-200 bg-white'}`}>
-                        <label className="flex items-start gap-3">
-                            <input type="checkbox" checked={covers} onChange={() => setCovers(!covers)} className="w-6 h-6 shrink-0 accent-fuchsia-600" />
-                            <span className="min-w-0 flex-1">
-                                <span className="flex items-baseline justify-between gap-2">
-                                    <span className="text-sm font-semibold text-slate-800">Plastic, stereo and box bags</span>
-                                    <span className="shrink-0 text-xs font-semibold text-slate-700">{plural(coverOrders.length, 'order')}</span>
-                                </span>
-                                <span className="block text-xs text-slate-500">No production batch, so by factory date.</span>
-                            </span>
-                        </label>
-                        <label className="mt-2 ml-9 flex items-center gap-2 text-xs text-slate-600">Factory date up to
-                            <input type="date" value={coversTo} min={LISTS_START} max={daysAgo(0)} onChange={(e) => setCoversTo(e.target.value || daysAgo(0))} className="border border-slate-200 rounded-lg px-2 py-1.5 text-sm text-slate-800 bg-white" />
-                        </label>
-                    </div>
-                )}
+                {coverPresses.map(({ machine, days }) => {
+                    const all = days.every((d) => coverTicks.has(d.key));
+                    return (
+                        <div key={machine}>
+                            <div className="flex items-center justify-between gap-2">
+                                <div className="text-sm font-bold text-slate-800">{COVER_TEXT[machine] || machine} · by factory date</div>
+                                <button type="button" className="shrink-0 py-1 text-sm font-semibold text-fuchsia-700 underline" onClick={() => tickDays(days.map((d) => d.key), !all)}>
+                                    {all ? 'Untick all' : 'Tick all'}
+                                </button>
+                            </div>
+                            <p className="text-xs text-slate-500">Tick the factory dates to print. A date you leave stays here.</p>
+                            <div className="mt-1 grid grid-cols-2 gap-2">
+                                {days.map(({ key, day, orders: list }) => (
+                                    <label key={key} className={`flex items-center gap-2 rounded-lg border px-2 py-2.5 ${coverTicks.has(key) ? 'border-fuchsia-500 bg-fuchsia-50' : 'border-amber-200 bg-amber-50'}`}>
+                                        <input type="checkbox" checked={coverTicks.has(key)} onChange={() => tickDays([key], !coverTicks.has(key))} className="w-5 h-5 shrink-0 accent-fuchsia-600" />
+                                        <span className="text-sm font-bold text-amber-900 whitespace-nowrap">{dayText(day)}</span>
+                                        <span className="ml-auto text-xs text-slate-600 whitespace-nowrap">{plural(list.length, 'order')}</span>
+                                    </label>
+                                ))}
+                            </div>
+                        </div>
+                    );
+                })}
                 <div>
                     <div className="text-xs text-slate-500 mb-1">Single colour presses running</div>
                     <div className="flex gap-2">
@@ -230,7 +242,7 @@ const PrintingPlanPanel = ({ runSql, apply, runSteps, onCreated, awaiting, getHe
             </Card>
 
             {orders && orders.length === 0 && (
-                <Card className="p-6 text-center text-sm text-slate-500">Tick a production batch to see its presses.</Card>
+                <Card className="p-6 text-center text-sm text-slate-500">Tick a production batch or a factory date to see its presses.</Card>
             )}
 
             {singleInks(plan).length > 0 && (

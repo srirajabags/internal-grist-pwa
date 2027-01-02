@@ -29,7 +29,7 @@ import { plateLabel, positionText } from '../domain/printing/plateSets';
 import {
     treeSql, outputsQuery, subOrdersQuery, platesQuery, plateFromRow, subOrderFromRow, batchesFromRows,
     batchStage, newDesignRecord, registrationSides, collectionProblems,
-    collectionBundle, withOrders, leaveForNextList, pendingActions, stockMissingActions, PENDING, canStart, canReturnPlates, returnPlan,
+    collectionBundle, withOrders, leaveForNextList, pendingActions, stockMissingActions, notPrintedActions, PENDING, canStart, canReturnPlates, returnPlan,
     returnPlanProblems, returnBundle, BATCHES_TABLE, JOBS_TABLE, OUTPUTS_TABLE
 } from '../domain/printing/printingJobs';
 
@@ -437,6 +437,17 @@ const BatchDetail = ({ batch, runSql, apply, runSteps, canHandlePlates, canRun, 
         return ok;
     };
 
+    // A shop its plate stopped: to the next list.
+    const notPrinted = async (job, out, damaged) => {
+        setSavingRow(out.id);
+        const ok = await runSteps(`${out.shop || 'The shop'} to Pending`, [
+            ['Take it off this list and keep the reason', () => apply(notPrintedActions(job, out, damaged))]
+        ]);
+        setSavingRow(null);
+        if (ok && job.outputs.length === 1) setCompletingId(null);
+        return ok;
+    };
+
     const giveBack = async () => {
         setBusy('return');
         await runSteps(`Return plates for ${batch.name}`, [
@@ -621,6 +632,7 @@ const BatchDetail = ({ batch, runSql, apply, runSteps, canHandlePlates, canRun, 
                     onClose={() => setCompletingId(null)}
                     savingRow={savingRow}
                     onSaveRow={(out, row, damaged) => saveRow(completing, out, row, damaged)}
+                    onNotPrinted={(out, damaged) => notPrinted(completing, out, damaged)}
                     onFinish={(damaged) => complete(completing, { damaged })}
                     runSql={runSql} getHeaders={getHeaders} getUrl={getUrl}
                 />

@@ -173,7 +173,22 @@ export const waitingGroups = (subOrders, awaitingRun) => {
     };
 };
 
-export const upToFactoryDay = (orders, day) => (orders || []).filter((so) => dayOf(so.factoryDate) <= day);
+// The covers by press and factory date. Plastic production is not entered in
+// Grist yet, so their lists are picked by factory date (user, 2 Jan 2027); a date
+// not picked stays here for a later list.
+export const coverDays = (covers) => {
+    const presses = new Map();
+    for (const so of covers || []) {
+        const machine = suggestedMachine(so);
+        if (!presses.has(machine)) presses.set(machine, new Map());
+        const days = presses.get(machine);
+        const day = dayOf(so.factoryDate);
+        if (!days.has(day)) days.set(day, { key: `${machine}|${day}`, day, orders: [] });
+        days.get(day).orders.push(so);
+    }
+    return [...presses].sort((a, b) => MACHINE_LIST.indexOf(a[0]) - MACHINE_LIST.indexOf(b[0]))
+        .map(([machine, days]) => ({ machine, days: [...days.values()].sort((a, b) => a.day.localeCompare(b.day)) }));
+};
 
 // The factory dates in a set of orders, since the office speaks of a list by
 // those (user, 28 Dec 2026): the days with most orders, in date order, and how

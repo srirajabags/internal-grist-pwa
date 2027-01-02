@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { planMachines, shareInks, pressCount, movedTo, chosenPresses, singleInks, waitingGroups, upToFactoryDay, factoryDays } from './machinePlan';
+import { planMachines, shareInks, pressCount, movedTo, chosenPresses, singleInks, waitingGroups, coverDays, factoryDays } from './machinePlan';
 import { MACHINES, singlePress } from './printingMachines';
 
 // Pieces orders, so each one's work is plain: qty x 1.1 bags.
@@ -147,7 +147,8 @@ describe('waitingGroups — production batches, not dates (user, 28 Dec 2026)', 
             so(2, 'RED', { ...cover, factoryDate: day('2026-12-18') }), so(3, 'RED', { ...cover, factoryDate: day('2026-12-22') }), so(4, 'RED')]);
         expect(g.pending.map((x) => x.id)).toEqual([1]);
         expect(g.batches).toEqual([]);
-        expect(upToFactoryDay(g.covers, '2026-12-20').map((x) => x.id)).toEqual([2]);
+        expect(coverDays(g.covers).map((p) => [p.machine, p.days.map((d) => [d.day, d.orders.map((x) => x.id)])])).toEqual([
+            [MACHINES.PLASTIC, [['2026-12-18', [2]], ['2026-12-22', [3]]]]]);
         expect(g.uncut.map((x) => x.id)).toEqual([4]);
     });
 

@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import {
     queueSql, outputsQuery, factoryQueueQuery, subOrderFromRow, batchesFromRows, batchStage, batchProblem, batchFields, batchPlan, jobFields, outputFields,
-    newDesignRecord, newSideRecords, registrationSides, collectionProblems, collectionBundle, withOrders, leaveForNextList, stockMissingActions, PENDING, canStart,
+    newDesignRecord, newSideRecords, registrationSides, collectionProblems, collectionBundle, withOrders, leaveForNextList, stockMissingActions, notPrintedActions, PENDING, canStart,
     completionProblems, completionActions, canReturnPlates, returnPlan, returnPlanProblems, returnBundle,
     PRINTING_RELEASED_AT
 } from './printingJobs';
@@ -368,5 +368,23 @@ describe('stockMissingActions — bags did not come, so the shop waits for the n
         const actions = stockMissingActions(shared, { ...out, subOrders: [so({ id: 41, reusedPlates: [5] })] }, [plate(5, 0)]);
         expect(actions).toHaveLength(2);
         expect(actions[0][3].Plates).toEqual(['L', 5]);
+    });
+});
+
+describe('notPrintedActions — a plate problem at the press (user, 2 Jan 2027)', () => {
+    const out = { id: 71, subOrderIds: [41] };
+    it('sends the shop to the next list and keeps its plate, marked damaged, with the job', () => {
+        const job = { id: 8, plates: [5, 6], subOrders: [so({ id: 40 }), so({ id: 41 })] };
+        expect(notPrintedActions(job, out, [6, 99])).toEqual([
+            ['UpdateRecord', 'Printing_Jobs', 8, { Sub_Orders: ['L', 40], Damaged_Plates: ['L', 6] }],
+            ['UpdateRecord', 'Printing_Job_Outputs', 71, { Pending_Reason: PENDING.PLATE }]
+        ]);
+    });
+    it('finishes the ink when that was its last shop, and the job stays to give the plate back', () => {
+        const [job] = notPrintedActions({ id: 8, plates: [6], subOrders: [so({ id: 41 })] }, out, []);
+        expect(job[3].Printing_Completed).toBe(true);
+        const row = { batch_id: 1, job_id: 8, sub_orders: '[]', completed: 1 };
+        expect(batchesFromRows([{ ...row, plates: '[6]' }])[0].jobs.map((j) => j.plates)).toEqual([[6]]);
+        expect(batchesFromRows([row])[0].jobs).toEqual([]);
     });
 });
